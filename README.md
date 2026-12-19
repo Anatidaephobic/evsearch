@@ -1,0 +1,97 @@
+# evsearch
+
+Search your own files by what they mean: documents, code, pictures, audio and video. evsearch turns each file into a vector with Google's EmbeddingGemma 2 model, keeps them in a SQLite index on your computer, and searches by meaning and by keywords.
+
+It runs on macOS with Apple Silicon (using MLX), and on Windows and Linux (using PyTorch, on an NVIDIA or AMD GPU, or on the CPU).
+
+## What you get
+
+- **A search window** (the launcher): press a shortcut from any app, type, and open the file. See [Run the search window](#run-the-search-window).
+- **Watch**: indexes the folders you choose in short runs, and can run on a schedule in the background.
+- **The `evsearch` command**: index, search and embed from a terminal.
+- **Local servers** for other apps: an HTTP server with OpenAI-compatible embeddings and search, and a read-only MCP server for AI tools.
+
+## Install
+
+One script sets everything up: it installs [uv](https://docs.astral.sh/uv/) if you don't have it, installs the `evsearch` command with the right PyTorch for your graphics card, puts it on your `PATH`, downloads the model (about 1.5 GB) and checks that it runs.
+
+**Windows** (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Anatidaephobic/evsearch/main/install.ps1 | iex"
+```
+
+**macOS (Apple Silicon) and Linux:**
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/Anatidaephobic/evsearch/main/install.sh | sh
+```
+
+Then open a new terminal and run `evsearch info`. Run the script again to update evsearch. `uv tool uninstall evsearch` removes it. From a clone, run `.\install.ps1` or `./install.sh` instead, and it installs that copy.
+
+- **Graphics card:** on Windows the script picks CUDA for NVIDIA cards and AMD's ROCm build for Radeon RX 5000 to 9000 cards, and the CPU otherwise. On Linux, uv picks CUDA, ROCm or the CPU from your drivers. `EVSEARCH_GPU=cpu` forces the CPU build. For AMD cards the script doesn't know, set `EVSEARCH_GFX` to the card's gfx target, such as `gfx1012` for an RX 5500 XT.
+- **ffmpeg** reads audio files. On Windows the script offers to install it with winget, and on macOS with Homebrew. On Linux it tells you the command.
+- `EVSEARCH_SKIP_MODEL=1` skips the model download, and `EVSEARCH_NO_MODIFY_PATH=1` leaves your `PATH` alone.
+
+### Install by hand
+
+You need Python 3.11 to 3.13, [uv](https://docs.astral.sh/uv/), and ffmpeg for audio and video.
+
+```bash
+git clone https://github.com/Anatidaephobic/evsearch.git
+cd evsearch
+uv sync
+uv run evsearch pull    # download the model
+uv run evsearch info    # check which backend and device it uses
+```
+
+To get a global `evsearch` command instead of `uv run evsearch`, run `uv tool install --editable .`.
+
+- **macOS:** Apple Silicon only. It installs MLX and no PyTorch.
+- **Windows:** the default PyTorch is CPU-only. For an NVIDIA or AMD GPU, use the install script above, which picks the right PyTorch.
+- **Linux:** the default PyTorch is the CUDA build. The install script picks CUDA, ROCm or the CPU for you.
+
+## Index your files
+
+```bash
+evsearch watch ~/Documents/notes --dry-run          # see what would be indexed
+evsearch watch ~/Documents/notes --max-minutes 10   # index for up to 10 minutes
+evsearch watch --setup                              # print how to run it on a schedule
+```
+
+- With no folder given, Watch uses your Documents folder.
+- Each run picks up where the last one stopped. Run it again until everything is indexed.
+- It skips system folders, installed apps, secrets, caches and files that are only in the cloud. `--include system`, `--include apps`, `--allow PATH` and `--deny PATH` change that.
+- By default it stops on battery and when the computer runs hot, and it runs at low priority so your apps stay fast.
+- `--setup` prints a plan for a LaunchAgent (macOS), Task Scheduler (Windows) or a systemd timer (Linux). It never installs a scheduled job by itself.
+
+## Search
+
+Use the launcher, or the terminal:
+
+```bash
+evsearch search "quarterly revenue"
+evsearch search --image reference.jpg
+evsearch search "binary search implementation" --scope code
+```
+
+If your index is small and image or audio results are missing, add `--min-z 0`.
+
+## Run the search window
+
+You need [rustup](https://rustup.rs) and evsearch installed.
+
+```sh
+cd launcher
+cargo run --release
+```
+
+The default shortcut is ⌥⌘Space on macOS and Ctrl+Alt+Space on Windows. The launcher starts `evsearch serve` by itself when it needs it.
+
+- **Rust:** `launcher/rust-toolchain.toml` pins Rust 1.100, and the first build downloads it for that folder only.
+- **macOS:** the Command Line Tools are enough (`xcode-select --install`). The app lives in the menu bar.
+- **Windows:** install the "Desktop development with C++" workload of Visual Studio Build Tools. The app lives in the tray.
+
+## Credits
+
+Built on [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) by Google DeepMind and [MLX / `mlx-vlm`](https://github.com/Blaizzy/mlx-vlm). Ideas from [DigUp](https://github.com/ARahim3/DigUp), [Omni](https://github.com/hanxiao/omni-macos) and [QMD](https://github.com/tobi/qmd).

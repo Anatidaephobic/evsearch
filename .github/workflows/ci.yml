@@ -1,0 +1,159 @@
+name: CI
+
+# Weight-free tests on Linux, Apple Silicon macOS and Windows. Nothing here downloads
+# EmbeddingGemma 2: tests that need the real weights carry the `weights` marker and
+# are deselected, and the Hugging Face hub is forced offline.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HF_HUB_OFFLINE: "1"
+  TRANSFORMERS_OFFLINE: "1"
+  PYTHONUTF8: "1"
+  UV_PYTHON: "3.13"
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux (PyTorch CPU)
+            os: ubuntu-latest
+          - name: macOS (MLX, Apple Silicon)
+            os: macos-latest
+          - name: Windows (PyTorch CPU)
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            uv.lock
+            pyproject.toml
+
+      - name: Install OCR and ffmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tesseract-ocr ffmpeg
+          # Ubuntu 24.04 blocks the unprivileged user namespaces Chromium's sandbox needs unless
+          # the browser has its own AppArmor profile, which the image's Chromium lacks. Lift the
+          # block on this throwaway VM so the HTML test runs with the sandbox on.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # A fresh runner's first headless browser start builds its font cache and can take
+          # over 30 seconds, longer than the HTML render allows. Do that start here, once.
+          browser="$(command -v chromium || command -v google-chrome || true)"
+          if [ -n "$browser" ]; then
+            timeout 120 "$browser" --headless=new --disable-gpu --screenshot=/tmp/warm-up.png about:blank >/dev/null 2>&1 || true
+          fi
+
+      # The locked Linux torch wheel bundles CUDA (several GB). CI has no GPU, so install
+      # the CPU build from the PyTorch index instead; everything else resolves as usual.
+      - name: Install (Linux, CPU torch)
+        if: runner.os == 'Linux'
+        run: |
+          uv venv
+          uv pip install --torch-backend=cpu -e ".[torch]" --group dev
+
+      - name: Install (macOS and Windows, from uv.lock)
+        if: runner.os != 'Linux'
+        run: uv sync --locked --extra torch
+
+      - name: Show environment
+        run: uv run --no-sync evsearch info
+
+      - name: Test (weight-free)
+        run: uv run --no-sync pytest -q -m "not weights" -rs
+
+  launcher:
+    name: Launcher app (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-latest
+          - name: macOS
+            os: macos-latest
+          - name: Windows
+            os: windows-latest
+    defaults:
+      run:
+        working-directory: launcher
+    steps:
+      - uses: actions/checkout@v5
+
+      # The same Rust that launcher/rust-toolchain.toml pins (GPUI 0.3 needs 1.100 or newer).
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher
+
+      - name: Install GPUI's Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libx11-xcb-dev libfontconfig1-dev libfreetype-dev libxcb1-dev
+
+      - name: Build
+        run: cargo build --locked --release
+
+      - name: Unit tests
+        run: cargo test --locked
+
+      # On Linux, also run the app's API client against a real `evsearch serve` on a tiny test
+      # index (a random-weight model, so nothing is downloaded).
+      - uses: astral-sh/setup-uv@v7
+        if: runner.os == 'Linux'
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            uv.lock
+            pyproject.toml
+
+      - name: Live server test
+        if: runner.os == 'Linux'
+        working-directory: .
+        env:
+          EVSEARCH_BACKEND: torch
+          EVSEARCH_DEVICE: cpu
+        run: |
+          uv venv
+          uv pip install --torch-backend=cpu -e ".[torch]" --group dev
+          fx="$RUNNER_TEMP/lfx"
+          uv run --no-sync python launcher/tests/fixture.py "$fx"
+          uv run --no-sync evsearch serve --db "$fx/index_v2.db" --watch-config "$fx/watch_config.json" \
+            --state-dir "$fx/watch_state" --model "$fx/tiny-model" --dtype fp32 --port 8174 \
+            > "$RUNNER_TEMP/serve.log" 2>&1 &
+          for _ in $(seq 60); do curl -sf http://127.0.0.1:8174/health >/dev/null && break; sleep 1; done
+          cd launcher
+          EVSEARCH_LAUNCHER_LIVE_URL=http://127.0.0.1:8174 cargo test --locked live_server -- --nocapture
+          kill %1 || true
+
+      - name: Server log
+        if: failure() && runner.os == 'Linux'
+        working-directory: .
+        run: cat "$RUNNER_TEMP/serve.log" || true

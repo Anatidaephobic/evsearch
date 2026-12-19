@@ -1,0 +1,80 @@
+[project]
+name = "evsearch"
+version = "0.2.0"
+description = "Local multimodal embeddings engine powered by Google EmbeddingGemma 2 (MLX on Apple Silicon, PyTorch on Windows and Linux)"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    # Apple Silicon: MLX backend.
+    "mlx>=0.32.4; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "mlx-vlm>=0.8.1; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    # Windows, Linux and Intel Macs run llama.cpp by default (downloaded on first use, see
+    # llama_runtime.py); the PyTorch backend is the optional `torch` extra below.
+    "librosa>=0.10; sys_platform != 'darwin' or platform_machine != 'arm64'",
+    "av>=12; sys_platform != 'darwin' or platform_machine != 'arm64'",
+    "opencv-python-headless>=4.9; sys_platform != 'darwin' or platform_machine != 'arm64'",
+    "huggingface_hub>=0.30",
+    "transformers>=5.19.0",
+    "numpy>=1.26.0",
+    "pillow>=10.3.0",
+    # HEIC/HEIF photos (iPhone default): decode-only libheif plugin for Pillow, all platforms.
+    "pi-heif>=1.0",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.30.0",
+    "pydantic>=2.0.0",
+    # Windows and Linux Watch: PDF text and rendering (macOS uses PDFKit in the Swift helper),
+    # and process memory for the PyTorch engine's reports.
+    "pypdfium2>=4.30; sys_platform == 'win32' or sys_platform == 'linux'",
+    "psutil>=5.9; sys_platform == 'win32' or sys_platform == 'linux'",
+]
+
+[project.optional-dependencies]
+# PyTorch backend for Windows, Linux and Intel Macs (native EmbeddingGemma2Model). About 5 GB with a
+# GPU build; `evsearch tune` says whether it beats llama.cpp on this computer. The default PyPI torch
+# wheel on Windows is CPU-only; install.ps1 picks the CUDA or ROCm build.
+torch = [
+    "torch>=2.6; sys_platform != 'darwin' or platform_machine != 'arm64'",
+    "torchvision>=0.21; sys_platform != 'darwin' or platform_machine != 'arm64'",
+]
+# OCR for screenshots and rendered PDFs on Windows: the built-in Windows OCR engine
+# through WinRT, with RapidOCR (ONNX) as a fallback when no OCR language pack is installed.
+windows-ocr = [
+    "winrt-runtime>=3.0; sys_platform == 'win32'",
+    "winrt-Windows.Media.Ocr>=3.0; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.Imaging>=3.0; sys_platform == 'win32'",
+    "winrt-Windows.Storage>=3.0; sys_platform == 'win32'",
+    "winrt-Windows.Storage.Streams>=3.0; sys_platform == 'win32'",
+    "winrt-Windows.Foundation>=3.0; sys_platform == 'win32'",
+    "rapidocr-onnxruntime>=1.3; sys_platform == 'win32'",
+]
+# OCR for screenshots and rendered PDFs on Linux. Without it, Watch uses the `tesseract`
+# command when your distribution's package is installed (apt install tesseract-ocr).
+linux-ocr = [
+    "rapidocr-onnxruntime>=1.3; sys_platform == 'linux'",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "httpx>=0.28.0",
+]
+
+[project.scripts]
+evsearch = "evsearch.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/evsearch"]
+
+[tool.uv]
+package = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "weights: needs the real EmbeddingGemma 2 weights (and, for MLX, Apple Silicon); CI runs -m 'not weights'",
+    "symlink_fallback: the test handles Windows without symlink rights itself, so a refused symlink is not a skip",
+]

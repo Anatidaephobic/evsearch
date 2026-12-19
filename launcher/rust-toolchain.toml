@@ -1,0 +1,5 @@
+# GPUI 0.3 needs Rust 1.100 or newer. rustup installs this toolchain for this folder only the
+# first time you build here; your default toolchain stays as it is.
+[toolchain]
+channel = "1.100"
+profile = "minimal"

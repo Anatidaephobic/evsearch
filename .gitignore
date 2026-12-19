@@ -1,0 +1,26 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local build outputs & staged HF bundles (maintained as sibling repos)
+dist/
+
+# macOS / editor / secrets / runtime artifacts
+.DS_Store
+.env
+.env.*
+*.log
+*.db
+*.sqlite
+*.sqlite3
+*.npy
+*.tmp
+.pi/
+
+# Launcher app build output
+launcher/target/

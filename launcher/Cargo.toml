@@ -1,0 +1,44 @@
+[package]
+name = "evsearch-launcher"
+version = "0.1.0"
+edition = "2024"
+# GPUI 0.3 uses library features that became stable in Rust 1.100. rust-toolchain.toml pins it.
+rust-version = "1.100"
+description = "Hotkey launcher for evsearch: search your files from anywhere, over `evsearch serve`."
+publish = false
+
+[[bin]]
+name = "evsearch-launcher"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+auto-launch = "0.6"
+# Stops the server it started when the app is told to quit by a signal (Ctrl-C, kill, logout).
+ctrlc = { version = "3", features = ["termination"] }
+dirs = "6"
+env_logger = "0.11"
+futures = "0.3"
+global-hotkey = "0.11"
+gpui = "0.3.0"
+# The Linux backends are opt-in features of gpui_platform; without them it starts headless.
+# runtime_shaders compiles the Metal shaders when the app starts, so building on a Mac needs only
+# the Command Line Tools, not full Xcode with its Metal compiler.
+gpui_platform = { version = "0.3.0", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
+jiff = "0.2"
+# Reads the tray icon's PNG files. GPUI already pulls it in.
+png = "0.18"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-segmentation = "1"
+# Plain HTTP to the local server only: no TLS stack.
+ureq = { version = "3", default-features = false, features = ["json"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+tray-icon = "0.28"
+
+[profile.release]
+codegen-units = 4
+lto = "thin"
+strip = true
