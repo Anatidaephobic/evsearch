@@ -1,19 +1,19 @@
 # evsearch
 
-Search your own files by what they mean: documents, code, pictures, audio and video. evsearch turns each file into a vector with Google's EmbeddingGemma 2 model, keeps them in a SQLite index on your computer, and searches by meaning and by keywords.
+Search your own files by what they mean: documents, code, pictures, audio and video. evsearch vectorizes each file with Google's EmbeddingGemma 2 model, keeps them in a SQLite index on your computer, and searches using meaning and keywords.
 
-It runs on macOS with Apple Silicon (using MLX), and on Windows and Linux (using PyTorch, on an NVIDIA or AMD GPU, or on the CPU).
+It runs on macOS with Apple Silicon (using MLX), and on Windows and Linux (using PyTorch, on an NVIDIA or AMD GPU, or on the CPU). Intel Arc and other GPUs are untested.
 
 ## What you get
 
-- **A search window** (the launcher): press a shortcut from any app, type, and open the file. See [Run the search window](#run-the-search-window).
-- **Watch**: indexes the folders you choose in short runs, and can run on a schedule in the background.
-- **The `evsearch` command**: index, search and embed from a terminal.
-- **Local servers** for other apps: an HTTP server with OpenAI-compatible embeddings and search, and a read-only MCP server for AI tools.
+- **A search window** (the launcher): press a shortcut, punch in your search, and check the results. See [Run the search window](#run-the-search-window).
+- **Watch**: indexes the folders you choose in short runs, so your system doesn't overheat. Keeps everything up to date.
+- **The `evsearch` command**: index, search and embed from the terminal.
+- **Local servers** for other apps: an HTTP server with OpenAI-compatible embeddings and search.
 
 ## Install
 
-One script sets everything up: it installs [uv](https://docs.astral.sh/uv/) if you don't have it, installs the `evsearch` command with the right PyTorch for your graphics card, puts it on your `PATH`, downloads the model (about 1.5 GB) and checks that it runs. Then it downloads the search window from the newest [release](https://github.com/Anatidaephobic/evsearch/releases) and opens it, so you can pick your folders on its Get started page. Nothing needs to be built.
+One script: it installs [uv](https://docs.astral.sh/uv/) if you don't have it, installs the `evsearch` command with the right runtime for your graphics card, puts it on your `PATH`, downloads the model (about 1.5 GB) and checks that it runs. Then it downloads the search window from the newest [release](https://github.com/Anatidaephobic/evsearch/releases) and opens it, so you can pick your folders on its Get started page.
 
 **Windows** (PowerShell):
 
