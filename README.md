@@ -13,7 +13,7 @@ It runs on macOS with Apple Silicon (using MLX), and on Windows and Linux (using
 
 ## Install
 
-One script sets everything up: it installs [uv](https://docs.astral.sh/uv/) if you don't have it, installs the `evsearch` command with the right PyTorch for your graphics card, puts it on your `PATH`, downloads the model (about 1.5 GB) and checks that it runs.
+One script sets everything up: it installs [uv](https://docs.astral.sh/uv/) if you don't have it, installs the `evsearch` command with the right PyTorch for your graphics card, puts it on your `PATH`, downloads the model (about 1.5 GB) and checks that it runs. Then it downloads the search window from the newest [release](https://github.com/Anatidaephobic/evsearch/releases) and opens it, so you can pick your folders on its Get started page. Nothing needs to be built.
 
 **Windows** (PowerShell):
 
@@ -31,7 +31,8 @@ Then open a new terminal and run `evsearch info`. Run the script again to update
 
 - **Graphics card:** on Windows the script picks CUDA for NVIDIA cards and AMD's ROCm build for Radeon RX 5000 to 9000 cards, and the CPU otherwise. On Linux, uv picks CUDA, ROCm or the CPU from your drivers. `EVSEARCH_GPU=cpu` forces the CPU build. For AMD cards the script doesn't know, set `EVSEARCH_GFX` to the card's gfx target, such as `gfx1012` for an RX 5500 XT.
 - **ffmpeg** reads audio files. On Windows the script offers to install it with winget, and on macOS with Homebrew. On Linux it tells you the command.
-- `EVSEARCH_SKIP_MODEL=1` skips the model download, and `EVSEARCH_NO_MODIFY_PATH=1` leaves your `PATH` alone.
+- **Search window:** on Windows it goes in `%LOCALAPPDATA%\Programs\evsearch` with a Start menu entry. On macOS it goes in `/Applications` (or `~/Applications`). On Linux it goes next to the `evsearch` command with an entry in your app list, and only when you run the script in a desktop session.
+- `EVSEARCH_SKIP_MODEL=1` skips the model download, `EVSEARCH_NO_MODIFY_PATH=1` leaves your `PATH` alone, `EVSEARCH_SKIP_LAUNCHER=1` skips the search window and `EVSEARCH_NO_START=1` installs it without opening it.
 
 ### Install by hand
 
@@ -79,14 +80,18 @@ If your index is small and image or audio results are missing, add `--min-z 0`.
 
 ## Run the search window
 
-You need [rustup](https://rustup.rs) and evsearch installed.
+The install script installs it. The default shortcut is ⌥⌘Space on macOS and Ctrl+Alt+Space on Windows. The launcher starts `evsearch serve` by itself when it needs it.
+
+The ready-made builds aren't signed with a publisher certificate. Downloaded by the install script, they open as usual. Downloaded in a browser, Windows SmartScreen may warn about an unknown publisher (More info, then Run anyway), and macOS refuses to open the app until you choose Open Anyway in System Settings → Privacy & Security. The Mac build is signed only ad hoc and isn't notarized, because that needs a paid Apple Developer ID.
+
+Pushing a version tag (`git tag v0.2.0 && git push origin v0.2.0`) publishes the builds as a release. `.github/workflows/release.yml` also builds them on every pull request that changes the launcher.
+
+To build it yourself instead, you need [rustup](https://rustup.rs) and evsearch installed:
 
 ```sh
 cd launcher
 cargo run --release
 ```
-
-The default shortcut is ⌥⌘Space on macOS and Ctrl+Alt+Space on Windows. The launcher starts `evsearch serve` by itself when it needs it.
 
 - **Rust:** `launcher/rust-toolchain.toml` pins Rust 1.100, and the first build downloads it for that folder only.
 - **macOS:** the Command Line Tools are enough (`xcode-select --install`). The app lives in the menu bar.

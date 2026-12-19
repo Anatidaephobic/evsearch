@@ -8,7 +8,8 @@
 # It installs uv if needed, installs the `evsearch` command (MLX on Apple Silicon; on Linux,
 # llama.cpp), puts it on your PATH, downloads the EmbeddingGemma 2 model and checks that it runs.
 # On Linux it then times the model on your graphics card (`evsearch tune`) and offers PyTorch when
-# that would be much faster. Run it again at any time to update or repair it.
+# that would be much faster. Then it downloads the search window (the launcher app) from the newest
+# GitHub release and opens it. Run it again at any time to update or repair it.
 #
 # Settings, as environment variables:
 #   EVSEARCH_GPU=auto|cpu      Linux only. Install PyTorch straight away (auto lets uv pick CUDA,
@@ -17,6 +18,8 @@
 #   EVSEARCH_SKIP_MODEL=1      don't download the model now
 #   EVSEARCH_NO_MODIFY_PATH=1  don't add the evsearch folder to your PATH
 #   EVSEARCH_YES=1             answer yes to every question (installing ffmpeg with Homebrew)
+#   EVSEARCH_SKIP_LAUNCHER=1   don't install the search window
+#   EVSEARCH_NO_START=1        install the search window but don't open it at the end
 
 set -eu
 
@@ -160,6 +163,93 @@ if ! command -v ffmpeg >/dev/null 2>&1; then
     fi
 fi
 
+# --- Search window (the launcher app) -------------------------------------------------------------
+
+# A ready-made build from the GitHub release that matches $REF when it is a version tag, else the
+# newest release. EVSEARCH_LAUNCHER_BASE_URL points it at another folder with the same files (for testing).
+if [ -n "${EVSEARCH_LAUNCHER_BASE_URL:-}" ]; then
+    LAUNCHER_BASE="${EVSEARCH_LAUNCHER_BASE_URL%/}"
+else
+    case "$REF" in
+        v[0-9]*) LAUNCHER_BASE="https://github.com/$REPO/releases/download/$REF" ;;
+        *) LAUNCHER_BASE="https://github.com/$REPO/releases/latest/download" ;;
+    esac
+fi
+
+fetch() {
+    if command -v curl >/dev/null 2>&1; then curl -fLsS "$1" -o "$2"; else wget -qO "$2" "$1"; fi
+}
+sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d ' ' -f 1
+}
+
+LAUNCHER=""      # what to open at the end
+LAUNCHER_ASSET=""
+if [ "${EVSEARCH_SKIP_LAUNCHER:-}" = "1" ]; then
+    :
+elif [ "$OS" = "Darwin" ]; then
+    LAUNCHER_ASSET="evsearch-launcher-macos-arm64.zip"
+elif [ "$ARCH" != "x86_64" ]; then
+    warn "There is no ready-made search window for Linux on $ARCH yet. See https://github.com/$REPO#run-the-search-window to build it."
+elif [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    say "No desktop session found, so the search window isn't installed."
+else
+    LAUNCHER_ASSET="evsearch-launcher-linux-x86_64.tar.gz"
+fi
+
+install_launcher() {
+    say "Downloading the search window"
+    if ! fetch "$LAUNCHER_BASE/$LAUNCHER_ASSET" "$TMP/$LAUNCHER_ASSET" \
+        || ! fetch "$LAUNCHER_BASE/SHA256SUMS.txt" "$TMP/SHA256SUMS.txt"; then
+        warn "Couldn't download the search window. You can build it yourself instead: see"
+        warn "https://github.com/$REPO#run-the-search-window"
+        return 1
+    fi
+    expected="$(grep -E "^[0-9a-fA-F]{64}[[:space:]]+[*]?$LAUNCHER_ASSET\$" "$TMP/SHA256SUMS.txt" | head -n 1 | cut -d ' ' -f 1)"
+    if [ -z "$expected" ] || [ "$(sha256 "$TMP/$LAUNCHER_ASSET")" != "$expected" ]; then
+        warn "The search window download doesn't match its checksum, so it wasn't installed. Run the installer again."
+        return 1
+    fi
+    # Close a copy that is running, so the new one takes its place. It opens again at the end.
+    pkill -x -u "$(id -u)" evsearch-launcher 2>/dev/null && sleep 1
+    if [ "$OS" = "Darwin" ]; then
+        # /Applications when you can write to it (usual for an admin account), else ~/Applications.
+        dest="${EVSEARCH_LAUNCHER_DIR:-}"
+        if [ -z "$dest" ]; then
+            if [ -w /Applications ]; then dest=/Applications; else dest="$HOME/Applications"; fi
+        fi
+        mkdir -p "$dest" || return 1
+        rm -rf "$dest/evsearch.app"
+        ditto -x -k "$TMP/$LAUNCHER_ASSET" "$dest" || return 1
+        LAUNCHER="$dest/evsearch.app"
+    else
+        dest="${EVSEARCH_LAUNCHER_DIR:-$BIN_DIR}"
+        data="${XDG_DATA_HOME:-$HOME/.local/share}"
+        mkdir -p "$TMP/launcher" "$dest" "$data/applications" "$data/icons/hicolor/256x256/apps" \
+            && tar -xzf "$TMP/$LAUNCHER_ASSET" -C "$TMP/launcher" || return 1
+        # Copy, then rename over the old file, which works even while the old one is running.
+        cp "$TMP/launcher/evsearch-launcher" "$dest/.evsearch-launcher.new" \
+            && chmod 755 "$dest/.evsearch-launcher.new" \
+            && mv -f "$dest/.evsearch-launcher.new" "$dest/evsearch-launcher" || return 1
+        cp "$TMP/launcher/evsearch.png" "$data/icons/hicolor/256x256/apps/evsearch.png"
+        # An entry in your desktop's app list.
+        cat > "$data/applications/evsearch.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=evsearch
+Comment=Search your files with evsearch
+Exec="$dest/evsearch-launcher"
+Icon=evsearch
+Terminal=false
+Categories=Utility;
+DESKTOP
+        LAUNCHER="$dest/evsearch-launcher"
+    fi
+}
+if [ -n "$LAUNCHER_ASSET" ]; then
+    install_launcher || LAUNCHER=""
+fi
+
 # --- Model and check ------------------------------------------------------------------------------
 
 if [ "${EVSEARCH_SKIP_MODEL:-}" != "1" ]; then
@@ -185,8 +275,24 @@ say "Checking the install"
 
 echo
 say "evsearch is installed."
-echo "  Search window: see https://github.com/$REPO#run-the-search-window"
+if [ "$OS" = "Darwin" ] && [ -n "$LAUNCHER" ]; then
+    echo "  Search window: press Option-Command-Space, or open evsearch from $(dirname "$LAUNCHER")."
+elif [ -n "$LAUNCHER" ]; then
+    echo "  Search window: open evsearch from your app list, or run $LAUNCHER"
+else
+    echo "  Search window: see https://github.com/$REPO#run-the-search-window"
+fi
 echo "  Index a folder:  evsearch watch ~/Documents --max-minutes 10"
 echo "  Search:          evsearch search \"what you're looking for\""
 [ "${EVSEARCH_NO_MODIFY_PATH:-}" = "1" ] || echo "  Open a new terminal first, so evsearch is on your PATH."
 echo "  Update: run this installer again. Remove: uv tool uninstall $PACKAGE"
+[ -z "$LAUNCHER" ] || echo "  The search window is $LAUNCHER (delete it to remove it)."
+
+if [ -n "$LAUNCHER" ] && [ "${EVSEARCH_NO_START:-}" != "1" ]; then
+    # It opens on its Get started page the first time, to pick the folders to search.
+    if [ "$OS" = "Darwin" ]; then
+        open "$LAUNCHER" || warn "Couldn't open the search window. Open evsearch from $(dirname "$LAUNCHER")."
+    else
+        nohup "$LAUNCHER" >/dev/null 2>&1 &
+    fi
+fi

@@ -7,11 +7,12 @@
 # It installs uv if needed, installs the `evsearch` command with llama.cpp, puts it on your PATH,
 # downloads the EmbeddingGemma 2 model (about 1 GB), times it on your graphics card (`evsearch tune`)
 # and offers PyTorch (NVIDIA CUDA or AMD ROCm) only when that would index your files much faster.
-# Run it again at any time to update or repair the install.
+# Then it downloads the search window (the launcher app) from the newest GitHub release, adds it to
+# the Start menu and opens it. Run it again at any time to update or repair the install.
 #
 # When run through `irm | iex` you can't pass parameters, so each one also reads an environment
 # variable: EVSEARCH_GPU, EVSEARCH_GFX, EVSEARCH_REF, EVSEARCH_SKIP_MODEL=1, EVSEARCH_NO_MODIFY_PATH=1,
-# EVSEARCH_YES=1.
+# EVSEARCH_YES=1, EVSEARCH_SKIP_LAUNCHER=1, EVSEARCH_NO_START=1.
 
 param(
     # Install PyTorch straight away instead of llama.cpp first: auto, nvidia, amd or cpu.
@@ -26,7 +27,11 @@ param(
     # Don't add the evsearch folder to your PATH.
     [switch]$NoModifyPath = ($env:EVSEARCH_NO_MODIFY_PATH -eq "1"),
     # Answer yes to every question (installing ffmpeg).
-    [switch]$Yes = ($env:EVSEARCH_YES -eq "1")
+    [switch]$Yes = ($env:EVSEARCH_YES -eq "1"),
+    # Don't install the search window (the launcher app).
+    [switch]$SkipLauncher = ($env:EVSEARCH_SKIP_LAUNCHER -eq "1"),
+    # Install the search window but don't open it at the end.
+    [switch]$NoStart = ($env:EVSEARCH_NO_START -eq "1")
 )
 
 $ErrorActionPreference = "Stop"
@@ -228,6 +233,64 @@ if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
     }
 }
 
+# --- Search window (the launcher app) -------------------------------------------------------------
+
+# A ready-made build from the GitHub release that matches $Ref when it is a version tag, else the
+# newest release. EVSEARCH_LAUNCHER_BASE_URL points it at another folder with the same files (for testing).
+$LauncherAsset = "evsearch-launcher-windows-x86_64.zip"
+$LauncherDir = $(if ($env:EVSEARCH_LAUNCHER_DIR) { $env:EVSEARCH_LAUNCHER_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\evsearch" })
+$LauncherExe = Join-Path $LauncherDir "evsearch-launcher.exe"
+$LauncherBase = $(if ($env:EVSEARCH_LAUNCHER_BASE_URL) { $env:EVSEARCH_LAUNCHER_BASE_URL.TrimEnd("/") }
+                  elseif ($Ref -match "^v\d") { "https://github.com/$Repo/releases/download/$Ref" }
+                  else { "https://github.com/$Repo/releases/latest/download" })
+
+function Install-Launcher {
+    Say "Downloading the search window"
+    $zip = Join-Path $Temp $LauncherAsset
+    $sums = Join-Path $Temp "SHA256SUMS.txt"
+    try {
+        Invoke-WebRequest -UseBasicParsing "$LauncherBase/$LauncherAsset" -OutFile $zip
+        Invoke-WebRequest -UseBasicParsing "$LauncherBase/SHA256SUMS.txt" -OutFile $sums
+    } catch {
+        Warn "Couldn't download the search window: $($_.Exception.Message)"
+        Warn "You can build it yourself instead: see https://github.com/$Repo#run-the-search-window"
+        return $false
+    }
+    $line = Get-Content $sums | Where-Object { $_ -match "^[0-9a-fA-F]{64}\s+\*?$([Regex]::Escape($LauncherAsset))$" } | Select-Object -First 1
+    $expected = $(if ($line) { ($line -split "\s+")[0] } else { "" })
+    # .NET rather than Get-FileHash, which is missing when Windows PowerShell is started from PowerShell 7.
+    $stream = [IO.File]::OpenRead($zip)
+    try { $actual = -join ([Security.Cryptography.SHA256]::Create().ComputeHash($stream) | ForEach-Object { $_.ToString("x2") }) }
+    finally { $stream.Dispose() }
+    if (-not $expected -or $actual -ne $expected) {
+        Warn "The search window download doesn't match its checksum, so it wasn't installed. Run the installer again."
+        return $false
+    }
+
+    # A copy that is running can't be replaced, so close it. It opens again at the end.
+    $running = @(Get-Process evsearch-launcher -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $LauncherExe })
+    if ($running) {
+        Say "Closing the search window to update it"
+        $running | Stop-Process -Force
+        $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
+    }
+    $unpack = Join-Path $Temp "launcher"
+    Expand-Archive $zip -DestinationPath $unpack
+    New-Item -ItemType Directory -Force -Path $LauncherDir | Out-Null
+    Copy-Item (Join-Path $unpack "*") $LauncherDir -Recurse -Force
+
+    # A Start menu entry, so typing evsearch in Start finds it.
+    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath("Programs")) "evsearch.lnk"))
+    $shortcut.TargetPath = $LauncherExe
+    $shortcut.WorkingDirectory = $LauncherDir
+    $shortcut.IconLocation = Join-Path $LauncherDir "evsearch.ico"
+    $shortcut.Description = "Search your files with evsearch"
+    $shortcut.Save()
+    return $true
+}
+$LauncherInstalled = $false
+if (-not $SkipLauncher) { $LauncherInstalled = Install-Launcher }
+
 # --- Model and check ------------------------------------------------------------------------------
 
 if (-not $SkipModel) {
@@ -269,10 +332,20 @@ if (($nvidia -or $amd) -and $backendLine -notmatch "cuda|NVIDIA|GeForce|RTX|Rade
 
 Write-Host ""
 Say "evsearch is installed."
-Write-Host "  Search window: see https://github.com/$Repo#run-the-search-window"
+if ($LauncherInstalled) {
+    Write-Host "  Search window: press Ctrl+Alt+Space, or open evsearch from the Start menu."
+} else {
+    Write-Host "  Search window: see https://github.com/$Repo#run-the-search-window"
+}
 Write-Host "  Index a folder:  evsearch watch `"$([Environment]::GetFolderPath('MyDocuments'))`" --max-minutes 10"
 Write-Host "  Search:          evsearch search `"what you're looking for`""
 if (-not $NoModifyPath) { Write-Host "  Open a new terminal first, so evsearch is on your PATH." }
 Write-Host "  Update: run this installer again. Remove: uv tool uninstall $Package"
+if ($LauncherInstalled) { Write-Host "  The search window is in $LauncherDir (delete that folder and its Start menu entry to remove it)." }
+
+if ($LauncherInstalled -and -not $NoStart) {
+    # It opens on its Get started page the first time, to pick the folders to search.
+    Start-Process $LauncherExe
+}
 
 Remove-Item -Recurse -Force $Temp -ErrorAction SilentlyContinue
