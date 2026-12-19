@@ -1,6 +1,6 @@
 # evsearch installer for Windows.
 #
-#   powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Anatidaephobic/evsearch/main/install.ps1 | iex"
+#   powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Anatidaephobic/evsearch/main/install.ps1 | Out-String | iex"
 #
 # or, from a clone:  .\install.ps1
 #

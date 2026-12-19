@@ -18,7 +18,7 @@ One script: it installs [uv](https://docs.astral.sh/uv/) if you don't have it, i
 **Windows** (PowerShell):
 
 ```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Anatidaephobic/evsearch/main/install.ps1 | iex"
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Anatidaephobic/evsearch/main/install.ps1 | Out-String | iex"
 ```
 
 **macOS (Apple Silicon) and Linux:**
