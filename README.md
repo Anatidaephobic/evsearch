@@ -2,7 +2,7 @@
 
 Search your own files by what they mean: documents, code, pictures, audio and video. evsearch vectorizes each file with Google's EmbeddingGemma 2 model, keeps them in a SQLite index on your computer, and searches using meaning and keywords.
 
-It runs on macOS with Apple Silicon (using MLX), and on Windows and Linux (using PyTorch, on an NVIDIA or AMD GPU, or on the CPU). Intel Arc and other GPUs are untested.
+It runs on macOS with Apple Silicon (using MLX), and on Windows and Linux (using llama.cpp, on any graphics card with Vulkan drivers, or on the CPU). If PyTorch would index much faster on your NVIDIA or AMD card, the installer offers it. Intel Arc and other GPUs are untested.
 
 ## What you get
 
@@ -13,7 +13,7 @@ It runs on macOS with Apple Silicon (using MLX), and on Windows and Linux (using
 
 ## Install
 
-One script: it installs [uv](https://docs.astral.sh/uv/) if you don't have it, installs the `evsearch` command with the right runtime for your graphics card, puts it on your `PATH`, downloads the model (about 1.5 GB) and checks that it runs. Then it downloads the search window from the newest [release](https://github.com/Anatidaephobic/evsearch/releases) and opens it, so you can pick your folders on its Get started page.
+One script: it installs [uv](https://docs.astral.sh/uv/) if you don't have it, installs the `evsearch` command with the right runtime for your graphics card, puts it on your `PATH`, downloads the model (about 1 GB) and checks that it runs. Then it downloads the search window from the newest [release](https://github.com/Anatidaephobic/evsearch/releases) and opens it, so you can pick your folders on its Get started page.
 
 **Windows** (PowerShell):
 
@@ -49,8 +49,7 @@ uv run evsearch info    # check which backend and device it uses
 To get a global `evsearch` command instead of `uv run evsearch`, run `uv tool install --editable .`.
 
 - **macOS:** Apple Silicon only. It installs MLX and no PyTorch.
-- **Windows:** the default PyTorch is CPU-only. For an NVIDIA or AMD GPU, use the install script above, which picks the right PyTorch.
-- **Linux:** the default PyTorch is the CUDA build. The install script picks CUDA, ROCm or the CPU for you.
+- **Windows and Linux:** this uses llama.cpp and installs no PyTorch. `uv sync --extra torch` adds PyTorch. For a GPU build of PyTorch, use the install script above, which picks CUDA or ROCm for your card.
 
 ## Index your files
 
