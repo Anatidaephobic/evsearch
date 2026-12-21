@@ -1323,29 +1323,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
-name = "evsearch-launcher"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "auto-launch",
- "ctrlc",
- "dirs 6.0.0",
- "env_logger",
- "futures",
- "global-hotkey",
- "gpui",
- "gpui_platform",
- "jiff 0.2.46",
- "log",
- "png",
- "serde",
- "serde_json",
- "tray-icon",
- "unicode-segmentation",
- "ureq",
-]
-
-[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1513,6 +1490,30 @@ checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
 dependencies = [
  "event-listener",
  "pin-project-lite",
+]
+
+[[package]]
+name = "evsearch-launcher"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "auto-launch",
+ "ctrlc",
+ "dirs 6.0.0",
+ "env_logger",
+ "futures",
+ "global-hotkey",
+ "gpui",
+ "gpui_platform",
+ "jiff 0.2.46",
+ "log",
+ "png",
+ "serde",
+ "serde_json",
+ "tray-icon",
+ "unicode-segmentation",
+ "ureq",
+ "winresource",
 ]
 
 [[package]]
@@ -6862,6 +6863,16 @@ checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "winresource"
+version = "0.1.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
+dependencies = [
+ "toml 1.2.3+spec-1.1.0",
+ "version_check",
 ]
 
 [[package]]
