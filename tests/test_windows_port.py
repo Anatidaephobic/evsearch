@@ -449,6 +449,25 @@ def test_cached_snapshot_needs_weights_and_size_follows_links(monkeypatch, tmp_p
     assert snapshot_size_bytes(snap) == 4096 + 2
 
 
+def test_pinned_models_use_their_pinned_snapshot(monkeypatch, tmp_path: Path) -> None:
+    from evsearch import engine_common
+
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+    monkeypatch.setitem(engine_common.MODEL_REVISIONS, "org/pinned", "good")
+    repo = tmp_path / "hub" / "models--org--pinned"
+    (repo / "refs").mkdir(parents=True)
+    (repo / "refs" / "main").write_text("newer\n", encoding="utf-8")  # The repo moved on upstream.
+    for name in ("good", "newer"):
+        snap = repo / "snapshots" / name
+        snap.mkdir(parents=True)
+        (snap / "config.json").write_text("{}", encoding="utf-8")
+        (snap / "model.safetensors").write_bytes(b"x")
+    assert engine_common.cached_model_snapshot("org/pinned") == repo / "snapshots" / "good"
+    assert engine_common.pinned_revision("org/other") is None
+    real = {k: v for k, v in engine_common.MODEL_REVISIONS.items() if k != "org/pinned"}
+    assert real and all(len(v) == 40 and int(v, 16) >= 0 for v in real.values())  # Full commit ids.
+
+
 
 def test_stat_ids_wider_than_sqlite_integers_are_stored(tmp_path) -> None:
     """Windows reports 64-bit volume serials (and ReFS 128-bit file ids) above SQLite's range."""

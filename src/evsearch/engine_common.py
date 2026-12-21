@@ -588,14 +588,32 @@ def hf_hub_cache_dir() -> Path:
     return cache_home / "huggingface" / "hub"
 
 
+# The exact Hugging Face commits evsearch is tested with. A later change to one of these repos,
+# a mistake or a hostile one, then reaches nobody until evsearch moves the pin in a release.
+# Any other model id loads whatever its repo has now.
+MODEL_REVISIONS: dict[str, str] = {
+    "ggml-org/embeddinggemma-2-GGUF": "6ea3e3a309d12a4779cfda98b8c19800d2d5da71",
+    "google/embeddinggemma-2": "f9972ac22e696a105c482202646979e33e4b5a1e",
+    "mlx-community/embeddinggemma-2-8bit": "7505ef2f8ddef45efef6d060865f27989b3c9cec",
+}
+
+
+def pinned_revision(model_id: str) -> Optional[str]:
+    """The commit to download ``model_id`` at, or None to take the repo's newest."""
+    return MODEL_REVISIONS.get(model_id)
+
+
 def cached_model_snapshot(model_id: str) -> Optional[Path]:
     """The cached snapshot for ``model_id`` if its config and weights are present, else None."""
     repo_dir = hf_hub_cache_dir() / ("models--" + model_id.replace("/", "--"))
     ref_main = repo_dir / "refs" / "main"
     try:
-        if not ref_main.is_file():
+        if (pin := pinned_revision(model_id)) is not None:
+            snap = repo_dir / "snapshots" / pin
+        elif not ref_main.is_file():
             return None
-        snap = repo_dir / "snapshots" / ref_main.read_text(encoding="utf-8").strip()
+        else:
+            snap = repo_dir / "snapshots" / ref_main.read_text(encoding="utf-8").strip()
         if (snap / "config.json").exists() and any(snap.glob("*.safetensors")):
             return snap
     except OSError:
