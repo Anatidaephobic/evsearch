@@ -39,9 +39,9 @@ jobs:
           - name: Windows (PyTorch CPU)
             os: windows-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
           enable-cache: true
           cache-dependency-glob: |
@@ -100,14 +100,14 @@ jobs:
       run:
         working-directory: launcher
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       # The same Rust that launcher/rust-toolchain.toml pins (GPUI 0.3 needs 1.100 or newer).
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.100"
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: launcher
 
@@ -126,7 +126,7 @@ jobs:
 
       # On Linux, also run the app's API client against a real `evsearch serve` on a tiny test
       # index (a random-weight model, so nothing is downloaded).
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         if: runner.os == 'Linux'
         with:
           enable-cache: true
