@@ -237,6 +237,11 @@ def create_app(
         origin = request.headers.get("origin")
         if origin is not None and origin.rstrip("/").lower() not in origins:
             return JSONResponse(status_code=403, content={"detail": "Requests from web pages are not accepted."})
+        # A picture or script tag on a web page sends no Origin header, but browsers mark it
+        # with Sec-Fetch-Site. Without this, any site could load /v1/thumbnail as an image and
+        # learn which of your files are indexed. Local apps don't send the header.
+        if origin is None and request.headers.get("sec-fetch-site", "").lower() in ("cross-site", "same-site"):
+            return JSONResponse(status_code=403, content={"detail": "Requests from web pages are not accepted."})
         return await call_next(request)
 
     @app.middleware("http")
