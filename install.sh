@@ -23,6 +23,9 @@
 
 set -eu
 
+# Everything below is one block, so the shell reads the whole script before it runs any of it. A
+# download cut off halfway through `curl | sh` then stops with an error instead of running half.
+{
 REPO="Anatidaephobic/evsearch"
 PACKAGE="evsearch"
 PYTHON="3.13"
@@ -296,3 +299,5 @@ if [ -n "$LAUNCHER" ] && [ "${EVSEARCH_NO_START:-}" != "1" ]; then
         nohup "$LAUNCHER" >/dev/null 2>&1 &
     fi
 fi
+
+}

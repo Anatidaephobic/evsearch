@@ -124,6 +124,9 @@ function Resolve-TorchGpu([string]$Wanted) {
         if ($nvidia) { $Wanted = "nvidia" } elseif ($amd) { $Wanted = "amd" } else { $Wanted = "cpu" }
     }
     if ($Wanted -eq "amd") {
+        if ($script:GfxTarget -and $script:GfxTarget -notmatch "^gfx[0-9a-f]{3,5}$") {
+            Fail "EVSEARCH_GFX must be a gfx target such as gfx1012, not '$($script:GfxTarget)'."
+        }
         if (-not $script:GfxTarget) { $script:GfxTarget = Get-AmdGfxTarget "$amd" }
         if (-not $script:GfxTarget) {
             Warn "Can't tell which ROCm build fits '$amd'. Using the CPU version of PyTorch instead."
