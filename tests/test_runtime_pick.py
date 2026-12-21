@@ -123,3 +123,35 @@ def test_reference_quantization_round_trip(tmp_path: Path) -> None:
     back = {k: rp._trim(q[k].astype(np.float32) * q[k + "__scale"][:, None]) for k in vecs}
     for k, v in vecs.items():
         assert float(((rp._trim(v)) * back[k]).sum(1).min()) > 0.9999
+
+
+def test_llama_server_gets_a_private_key(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    srv = lr.LlamaServer(Path("llama-server"), Path("model.gguf"))
+    seen: dict = {}
+
+    def fake_start(args: list[str], timeout: float) -> None:
+        key_file = Path(args[args.index("--api-key-file") + 1])
+        seen["key"] = key_file.read_text(encoding="ascii")
+        seen["file"] = key_file
+        seen["args"] = args
+
+    sent: list = []
+
+    class FakeResponse:
+        def __enter__(self): return self
+        def __exit__(self, *exc): return False
+        def read(self): return b"{}"
+
+    def fake_urlopen(req, timeout=None):
+        sent.append(req.get_header("Authorization"))
+        return FakeResponse()
+
+    monkeypatch.setattr(srv, "_start_process", fake_start)
+    monkeypatch.setattr(lr.urllib.request, "urlopen", fake_urlopen)
+    srv.start()
+    srv._post("/embedding", {"content": []})
+    srv.stop()
+    assert seen["key"] == srv._key and len(srv._key) >= 32
+    assert srv._key not in " ".join(seen["args"])  # never on the command line
+    assert not seen["file"].exists()  # gone once the server has read it
+    assert sent and all(h == f"Bearer {srv._key}" for h in sent)
