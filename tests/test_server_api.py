@@ -789,7 +789,7 @@ def test_a_small_index_ranks_everything_unless_asked(api, monkeypatch):
     # An explicit gate still applies, and a big index keeps the default gate.
     strict = client.post("/v1/search", json={"query": "calibration", "scope": "all", "min_z": 50}).json()
     assert strict["count"] < everything["count"]
-    from evsearch import server_library
-    monkeypatch.setattr(server_library, "SMALL_INDEX_CHUNKS", 0)
+    from evsearch import ranking_v2
+    monkeypatch.setattr(ranking_v2, "SMALL_INDEX_CHUNKS", 0)
     gated = client.post("/v1/search", json={"query": "calibration", "scope": "all"}).json()
     assert gated["count"] < everything["count"]

@@ -755,7 +755,7 @@ def _context_rows(contexts: Sequence[tuple[str, str]]) -> list[dict[str, str]]:
 
 
 def _cmd_search_v2(args: argparse.Namespace, db_path: Path, query_text: Optional[str]) -> int:
-    from .ranking_v2 import WEAK_HIT_RATIO, search_v2
+    from .ranking_v2 import WEAK_HIT_RATIO, default_min_z, search_v2
 
     if args.top_k < 0:
         raise ValueError("--top-k must be non-negative.")
@@ -792,7 +792,7 @@ def _cmd_search_v2(args: argparse.Namespace, db_path: Path, query_text: Optional
             scope=scope,
             top_k=stats["files"] if formats and args.top_k else args.top_k,
             group_by_file=True,
-            min_z=args.min_z,
+            min_z=default_min_z(args.min_z, stats["chunks"]),
             languages=_csv_filter(args.lang),
             roles=_csv_filter(args.role),
             exclude_noise=args.exclude_noise,
@@ -1474,7 +1474,7 @@ def build_parser() -> argparse.ArgumentParser:
     modality.add_argument("--bucket", help=f"v0.2 chunk buckets (comma-separated): {', '.join(sorted(VALID_CENTERING_BUCKETS))}.")
     p_search.add_argument("--format", help="v0.2 file kinds or extensions (comma-separated, e.g. pdf,md).")
     p_search.add_argument("--scope", choices=["personal", "code", "all"], help="v0.2 search scope (default: personal).")
-    p_search.add_argument("--min-z", type=float, help="v0.2 semantic qualification threshold (default: 2.0; 0 disables the gate).")
+    p_search.add_argument("--min-z", type=float, help="v0.2 semantic qualification threshold (default: 2.0, or off below 500 indexed pieces; 0 disables the gate).")
     p_search.add_argument("--lang", default=None, help="Filter hits by written/spoken language (comma-separated, e.g. pt,en).")
     p_search.add_argument("--role", default=None, help="Filter text hits by content role (comma-separated, e.g. prose,source_code).")
     p_search.add_argument("--exclude-noise", action="store_true", help="Exclude text noise/empty and audio non_speech/silence hits.")

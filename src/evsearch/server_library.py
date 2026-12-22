@@ -229,14 +229,6 @@ def _default_helper_factory() -> Any:
     return watch_v2.HelperClient()
 
 
-# Below this many indexed pieces, search ranks everything instead of applying the default
-# semantic gate. Its z-scores compare a hit with the rest of the index, and with only a few
-# hundred pieces they swing so much that the gate can hide the best match: in a fresh index,
-# a note about a Lisbon trip didn't show for "weekend trip to portugal" while a photo did.
-# The weak-hit cut-off still sorts out the rest. An explicit `min_z` always wins.
-SMALL_INDEX_CHUNKS = 500
-
-
 def build_library_router(
     *,
     db_path: Callable[[], Path],
@@ -290,7 +282,7 @@ def build_library_router(
         return rows
 
     def run_search(req: SearchRequest) -> dict[str, Any]:
-        from .ranking_v2 import search_v2
+        from .ranking_v2 import default_min_z, search_v2
 
         query_text = (req.query or "").strip() or None
         has_media = bool(req.image or req.audio or req.video)
@@ -321,7 +313,7 @@ def build_library_router(
                 # File-level filters run after ranking; rank every file so none is cut off by top_k.
                 top_k=stats["files"] if post_filter and req.top_k else req.top_k,
                 group_by_file=req.group_by_file,
-                min_z=0.0 if req.min_z is None and stats["chunks"] < SMALL_INDEX_CHUNKS else req.min_z,
+                min_z=default_min_z(req.min_z, stats["chunks"]),
                 languages=validate_modalities(req.languages),
                 roles=validate_modalities(req.roles),
                 exclude_noise=req.exclude_noise,

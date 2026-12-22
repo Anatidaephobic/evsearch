@@ -13,7 +13,7 @@ from typing import Any, Callable, Optional, TextIO
 
 import numpy as np
 
-from .ranking_v2 import search_v2
+from .ranking_v2 import default_min_z, search_v2
 from .store_v2 import DEFAULT_DB_V2_PATH, StoreV2
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
@@ -315,6 +315,7 @@ class EvsearchMCPServer:
                 scope=scope,
                 top_k=top_k,
                 group_by_file=group_by_file,
+                min_z=default_min_z(None, int(stats.get("chunks", 0))),
                 include_contexts=True,
             )
 
