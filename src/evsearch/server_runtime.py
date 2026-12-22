@@ -26,6 +26,11 @@ def _popen_flags() -> int:
     return getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 
 
+def _not_a_mac() -> bool:
+    # On a Mac evsearch uses MLX, so there's nothing to pick.
+    return sys.platform != "darwin"
+
+
 def _first_line(text: str, limit: int = 300) -> str:
     lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
     # The last line of a traceback or message says what went wrong.
@@ -121,7 +126,7 @@ def build_runtime_router(
 ) -> APIRouter:
     """Runtime routes. `backend` is the backend this server imported; `unload` frees its model."""
     router = APIRouter()
-    supported = sys.platform != "darwin" and backend in ("llama", "torch")
+    supported = _not_a_mac() and backend in ("llama", "torch")
 
     def payload() -> dict[str, Any]:
         info = describe(runtime_pick.load_choice() if supported else None, backend)

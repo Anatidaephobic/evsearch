@@ -10,7 +10,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from evsearch import runtime_pick
+from evsearch import runtime_pick, server_runtime
 from evsearch.server_runtime import RuntimeCheck, build_runtime_router, describe
 
 CHOICE = {
@@ -26,7 +26,7 @@ CHOICE = {
 def _data_dir(monkeypatch, tmp_path):
     monkeypatch.setenv("EVSEARCH_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.delenv("EVSEARCH_BACKEND", raising=False)
-    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(server_runtime, "_not_a_mac", lambda: True)
 
 
 def _client(command, *, backend="llama", watch_busy=False):
@@ -98,5 +98,8 @@ def test_no_check_while_the_index_updates_or_on_a_mac(monkeypatch):
     client, *_ = _client([sys.executable, "-c", "pass"], watch_busy=True)
     assert client.post("/v1/runtime/check").status_code == 409
     client, *_ = _client([sys.executable, "-c", "pass"], backend="mlx")
+    assert client.get("/v1/runtime").json()["supported"] is False
+    monkeypatch.setattr(server_runtime, "_not_a_mac", lambda: False)
+    client, *_ = _client([sys.executable, "-c", "pass"], backend="torch")
     assert client.get("/v1/runtime").json()["supported"] is False
     assert client.post("/v1/runtime/check").status_code == 409

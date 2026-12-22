@@ -385,10 +385,10 @@ def create_app(
         """Start loading the model in the background, so a search that follows soon doesn't wait.
 
         The search window calls this when it opens, because loading after a break takes several
-        seconds. It returns at once, and does nothing while an update started here is running.
+        seconds. It returns at once, and does nothing while an update or the speed check started here is running.
         """
         loaded = bool(getattr(engine, "is_loaded", False))
-        if not loaded and not watch_runner.is_running() and warming.acquire(blocking=False):
+        if not loaded and not watch_runner.is_running() and not runtime_check.running and warming.acquire(blocking=False):
             threading.Thread(target=warm_up, name="evsearch-warm-up", daemon=True).start()
         return {"loaded": loaded}
 
