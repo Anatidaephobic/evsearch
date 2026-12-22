@@ -12,6 +12,8 @@ mod autostart;
 mod excerpt;
 mod hotkey;
 mod launcher;
+#[cfg(windows)]
+mod pipe;
 mod results;
 mod server;
 mod settings;

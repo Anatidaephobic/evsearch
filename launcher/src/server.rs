@@ -6,7 +6,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::api::{Client, Health};
+use crate::api::{ApiError, Client, Health, uses_pipe};
 use crate::settings::{Settings, data_dir};
 
 /// The model unloads after this many idle seconds.
@@ -87,8 +87,11 @@ pub fn local_port(url: &str) -> Option<u16> {
 
 /// Checks the server and starts it if it's down and Settings allow. Blocks: call off the UI thread.
 pub fn ensure_running(client: &Client, settings: &Settings) -> ServerState {
-    if let Ok(health) = client.health() {
-        return ServerState::Running(health);
+    match client.health() {
+        Ok(health) => return ServerState::Running(health),
+        // Starting another server wouldn't help: it couldn't take the name either.
+        Err(err @ ApiError::Refused(_)) => return ServerState::Failed(err.to_string()),
+        Err(_) => {}
     }
     if !settings.start_server {
         return ServerState::Stopped;
@@ -103,7 +106,7 @@ pub fn ensure_running(client: &Client, settings: &Settings) -> ServerState {
             let Some(program) = find_evsearch(&settings.evsearch_path) else {
                 return ServerState::NotInstalled;
             };
-            match spawn(&program, port) {
+            match spawn(&program, port, uses_pipe(client.base_url())) {
                 Ok(started) => *child = Some(started),
                 Err(err) => return ServerState::Failed(err.to_string()),
             }
@@ -113,14 +116,22 @@ pub fn ensure_running(client: &Client, settings: &Settings) -> ServerState {
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(300));
-        if let Ok(health) = client.health() {
-            return ServerState::Running(health);
+        match client.health() {
+            Ok(health) => return ServerState::Running(health),
+            Err(err @ ApiError::Refused(_)) => return ServerState::Failed(err.to_string()),
+            Err(_) => {}
         }
         let mut child = CHILD.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = child.as_mut()
             && let Ok(Some(status)) = c.try_wait()
         {
             *child = None;
+            // An engine from before the pipe doesn't know `--pipe`, and exits with a usage error.
+            if uses_pipe(client.base_url()) && status.code() == Some(2) {
+                return ServerState::Failed(
+                    "the search engine is older than this window. Run the evsearch installer again.".into(),
+                );
+            }
             return ServerState::Failed(format!("it stopped ({status}); see {}", log_path().display()));
         }
     }
@@ -131,13 +142,19 @@ pub fn log_path() -> PathBuf {
     data_dir().join("serve.log")
 }
 
-fn spawn(program: &Path, port: u16) -> std::io::Result<Child> {
+fn spawn(program: &Path, port: u16, private: bool) -> std::io::Result<Child> {
     let log_dir = data_dir();
     std::fs::create_dir_all(&log_dir)?;
     let log = std::fs::OpenOptions::new().create(true).append(true).open(log_path())?;
     let mut command = Command::new(program);
+    command.arg("serve");
+    if private {
+        // Windows: the pipe only this account can open, and no network port.
+        command.arg("--pipe");
+    } else {
+        command.args(["--host", "127.0.0.1", "--port", &port.to_string()]);
+    }
     command
-        .args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()])
         .args(["--idle-timeout", &IDLE_TIMEOUT_SECONDS.to_string()])
         // The server stops by itself if this app goes away without stopping it.
         .env("EVSEARCH_PARENT_PID", std::process::id().to_string())
@@ -150,7 +167,7 @@ fn spawn(program: &Path, port: u16) -> std::io::Result<Child> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    log::info!("starting {} serve on port {port}", program.display());
+    log::info!("starting {} serve", program.display());
     command.spawn()
 }
 

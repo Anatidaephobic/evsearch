@@ -223,6 +223,18 @@ function Install-Evsearch {
                   "--index-url", $RocmIndex, "torch[device-$GfxTarget]==$RocmTorch", "torchvision==$RocmTorchvision")
     }
 }
+# A server that is still running keeps its files in use, and one from an older version keeps a network
+# port open that other accounts on this PC can reach. The search window starts a new one by itself.
+function Stop-OldServers {
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $servers = @(Get-CimInstance Win32_Process -Filter "Name='evsearch.exe' OR Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -match 'evsearch(\.exe|\.cli|-script\.pyw?)?"?\s+serve\b' } |
+        Where-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -eq $me })
+    if (-not $servers) { return }
+    Say "Stopping the evsearch server that's running"
+    $servers | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+Stop-OldServers
 Install-Evsearch
 
 if (-not $NoModifyPath) {
@@ -341,6 +353,9 @@ if ($backendLine) { Write-Host $backendLine.Trim() }
 if (($nvidia -or $amd) -and $backendLine -notmatch "cuda|NVIDIA|GeForce|RTX|Radeon|ROCm") {
     Warn "evsearch isn't using your graphics card. Run 'evsearch info' to see which device it found."
 }
+
+# Once more: a search window that was still open may have started the old one again meanwhile.
+Stop-OldServers
 
 Write-Host ""
 Say "evsearch is installed."

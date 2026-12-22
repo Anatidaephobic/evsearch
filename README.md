@@ -9,7 +9,7 @@ It runs on macOS with Apple Silicon (using MLX), and on Windows and Linux (using
 - **A search window** (the launcher): press a shortcut, punch in your search, and check the results. See [Run the search window](#run-the-search-window).
 - **Watch**: indexes the folders you choose in short runs, so your system doesn't overheat. Keeps everything up to date.
 - **The `evsearch` command**: index, search and embed from the terminal.
-- **Local servers** for other apps: an HTTP server with OpenAI-compatible embeddings and search.
+- **A local server** for other apps: OpenAI-compatible embeddings and search over HTTP. See [Use it from other apps](#use-it-from-other-apps).
 
 ## Install
 
@@ -74,6 +74,16 @@ evsearch search "quarterly revenue"
 evsearch search --image reference.jpg
 evsearch search "binary search implementation" --scope code
 ```
+
+## Use it from other apps
+
+On Windows, the server listens on a private pipe that only your account can open, so other accounts on the PC can't search your files. The search window uses that pipe. To let other apps in, start it with a network port:
+
+```bash
+evsearch serve --port 8174
+```
+
+Every account on the computer can reach that port, so only do this if that's fine with you. On macOS and Linux, `evsearch serve` listens on `127.0.0.1:8174`, which every account on the computer can reach too.
 
 ## Run the search window
 

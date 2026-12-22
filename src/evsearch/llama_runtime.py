@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import atexit
 import base64
+import functools
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -272,6 +274,39 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
+class ForeignListener(RuntimeError):
+    """Another program answered on llama-server's port, so nothing was sent to it."""
+
+
+class _ChildConnection(http.client.HTTPConnection):
+    """A connection that only goes ahead if our own llama-server is on the other end.
+
+    Windows can let a second program listen on the same port. Without this check it could be
+    handed the key and the text being indexed or searched.
+    """
+
+    def __init__(self, *args: Any, child_pid: int, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.child_pid = child_pid
+
+    def connect(self) -> None:
+        super().connect()
+        from .windows_private import tcp_peer_pid
+
+        if tcp_peer_pid(self.port, self.sock.getsockname()[1]) != self.child_pid:
+            self.close()
+            raise ForeignListener(f"Another program is listening on llama-server's port {self.port}.")
+
+
+class _ChildHandler(urllib.request.HTTPHandler):
+    def __init__(self, child_pid: int) -> None:
+        super().__init__()
+        self.child_pid = child_pid
+
+    def http_open(self, req: urllib.request.Request) -> Any:
+        return self.do_open(functools.partial(_ChildConnection, child_pid=self.child_pid), req)
+
+
 class LlamaServer:
     """One ``llama-server`` child process serving embeddings on localhost."""
 
@@ -296,6 +331,8 @@ class LlamaServer:
         self._key = secrets.token_urlsafe(32)
         self.log_path = data_dir() / "logs" / log_name
         self._proc: Optional[subprocess.Popen[bytes]] = None
+        # Kept after stop(), so a late request can't go to whoever has the port by then.
+        self._child_pid: Optional[int] = None
         self._log: Any = None
         self.media_marker = "<__media__>"
         self.load_seconds = 0.0
@@ -334,6 +371,7 @@ class LlamaServer:
             args, stdin=subprocess.DEVNULL, stdout=self._log, stderr=subprocess.STDOUT,
             cwd=str(self.server.parent), **_no_window(),
         )
+        self._child_pid = self._proc.pid
         _live.add(self)
         deadline = time.monotonic() + timeout
         while True:
@@ -346,6 +384,9 @@ class LlamaServer:
                     break
             except (OSError, ValueError):
                 pass
+            except ForeignListener:
+                self.stop()
+                raise
             if time.monotonic() > deadline:
                 tail = self._log_tail()
                 self.stop()
@@ -383,9 +424,16 @@ class LlamaServer:
     def pid(self) -> Optional[int]:
         return self._proc.pid if self._proc is not None else None
 
+    def _open(self, req: urllib.request.Request, *, timeout: float) -> Any:
+        if sys.platform != "win32" or self._child_pid is None:
+            return urllib.request.urlopen(req, timeout=timeout)
+        # No proxy: this only ever talks to the helper on this computer.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _ChildHandler(self._child_pid))
+        return opener.open(req, timeout=timeout)
+
     def _get(self, path: str, *, timeout: float) -> Any:
         req = urllib.request.Request(self.url + path, headers={"Authorization": f"Bearer {self._key}"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with self._open(req, timeout=timeout) as resp:
             return json.loads(resp.read())
 
     def _post(self, path: str, body: Any, *, timeout: float = 900) -> Any:
@@ -394,7 +442,7 @@ class LlamaServer:
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {self._key}"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with self._open(req, timeout=timeout) as resp:
                 return json.loads(resp.read())
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")[:500]

@@ -82,6 +82,11 @@ jobs:
       - name: Test (weight-free)
         run: uv run --no-sync pytest -q -m "not weights" -rs
 
+      - name: A second Windows account is refused
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tests/windows_second_account.ps1
+
   launcher:
     name: Launcher app (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
@@ -153,7 +158,37 @@ jobs:
           EVSEARCH_LAUNCHER_LIVE_URL=http://127.0.0.1:8174 cargo test --locked live_server -- --nocapture
           kill %1 || true
 
-      - name: Server log
-        if: failure() && runner.os == 'Linux'
+      # On Windows the same test goes over the private pipe: no port is opened.
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        if: runner.os == 'Windows'
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            uv.lock
+            pyproject.toml
+
+      - name: Live server test (private pipe)
+        if: runner.os == 'Windows'
         working-directory: .
+        shell: bash
+        env:
+          EVSEARCH_BACKEND: torch
+          EVSEARCH_DEVICE: cpu
+          EVSEARCH_PIPE: \\.\pipe\evsearch-ci-live
+        run: |
+          uv sync --locked --extra torch
+          fx="$RUNNER_TEMP/lfx"
+          uv run --no-sync python launcher/tests/fixture.py "$fx"
+          # The index records the model's path as Windows writes it, so give the server the same.
+          uv run --no-sync evsearch serve --db "$fx/index_v2.db" --watch-config "$fx/watch_config.json" \
+            --state-dir "$fx/watch_state" --model "$(cygpath -w "$fx/tiny-model")" --dtype fp32 \
+            > "$RUNNER_TEMP/serve.log" 2>&1 &
+          cd launcher
+          EVSEARCH_LAUNCHER_LIVE_URL=http://127.0.0.1:8174 cargo test --locked live_server -- --nocapture
+          kill %1 || true
+
+      - name: Server log
+        if: failure() && runner.os != 'macOS'
+        working-directory: .
+        shell: bash
         run: cat "$RUNNER_TEMP/serve.log" || true

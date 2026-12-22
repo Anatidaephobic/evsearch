@@ -8,7 +8,14 @@ use anyhow::{Context as _, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// The server on this computer. On Windows this address means its private pipe, not the port.
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8174";
+
+/// Whether this address is reached over the private pipe. Any other address, typed into the
+/// settings file, is still used as it is.
+pub fn uses_pipe(base_url: &str) -> bool {
+    cfg!(windows) && base_url.trim_end_matches('/') == DEFAULT_BASE_URL
+}
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct SearchRequest {
@@ -287,6 +294,8 @@ pub enum ApiError {
     Unreachable(String),
     /// The server answered with an error status and this `detail`.
     Status { status: u16, detail: String },
+    /// Something else is standing in for the server, so nothing was sent.
+    Refused(String),
     Other(anyhow::Error),
 }
 
@@ -295,6 +304,7 @@ impl std::fmt::Display for ApiError {
         match self {
             ApiError::Unreachable(msg) => write!(f, "evsearch isn't running ({msg})"),
             ApiError::Status { detail, .. } => f.write_str(detail),
+            ApiError::Refused(why) => f.write_str(why),
             ApiError::Other(err) => write!(f, "{err:#}"),
         }
     }
@@ -336,9 +346,9 @@ impl Client {
     pub fn new(base_url: &str) -> Self {
         Self {
             base: base_url.trim_end_matches('/').to_string(),
-            agent: agent(Duration::from_secs(10)),
+            agent: agent(base_url, Duration::from_secs(10)),
             // Searches can wait for the model to load after a break.
-            slow_agent: agent(Duration::from_secs(180)),
+            slow_agent: agent(base_url, Duration::from_secs(180)),
         }
     }
 
@@ -351,7 +361,7 @@ impl Client {
     }
 
     pub fn health(&self) -> Result<Health, ApiError> {
-        let quick = agent(Duration::from_millis(1500));
+        let quick = agent(&self.base, Duration::from_millis(1500));
         read_json(quick.get(&self.url("/health")).call())
     }
 
@@ -430,9 +440,8 @@ impl Client {
     }
 }
 
-fn agent(timeout: Duration) -> ureq::Agent {
-    ureq::Agent::new_with_config(
-        ureq::config::Config::builder()
+fn agent(base_url: &str, timeout: Duration) -> ureq::Agent {
+    let config = ureq::config::Config::builder()
             .timeout_global(Some(timeout))
             .timeout_connect(Some(Duration::from_millis(1500)))
             .http_status_as_error(false)
@@ -440,8 +449,15 @@ fn agent(timeout: Duration) -> ureq::Agent {
             .proxy(None)
             // Names this app in the server's log, next to each update it starts.
             .user_agent(concat!("evsearch-launcher/", env!("CARGO_PKG_VERSION")))
-            .build(),
-    )
+            .build();
+    #[cfg(windows)]
+    if uses_pipe(base_url) {
+        let resolver = ureq::unversioned::resolver::DefaultResolver::default();
+        return ureq::Agent::with_parts(config, crate::pipe::PipeConnector, resolver);
+    }
+    #[cfg(not(windows))]
+    let _ = base_url;
+    ureq::Agent::new_with_config(config)
 }
 
 type UreqResult = std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>;
@@ -449,6 +465,8 @@ type UreqResult = std::result::Result<ureq::http::Response<ureq::Body>, ureq::Er
 fn check(result: UreqResult) -> Result<ureq::http::Response<ureq::Body>, ApiError> {
     let mut response = result.map_err(|err| match err {
         ureq::Error::Io(io) => ApiError::Unreachable(io.to_string()),
+        // The only error of our own: the pipe belongs to another account.
+        ureq::Error::Other(why) => ApiError::Refused(why.to_string()),
         ureq::Error::ConnectionFailed | ureq::Error::HostNotFound => ApiError::Unreachable(err.to_string()),
         ureq::Error::Timeout(_) => ApiError::Other(anyhow!("evsearch took too long to answer")),
         other => ApiError::Other(other.into()),
@@ -548,7 +566,10 @@ mod tests {
     fn live_server_round_trip() {
         let Ok(base) = std::env::var("EVSEARCH_LAUNCHER_LIVE_URL") else { return };
         let client = Client::new(&base);
-        let health = client.health().expect("health");
+        // A server's first answer can take a few seconds while it loads its libraries.
+        let health = (0..120)
+            .find_map(|_| client.health().map_err(|_| std::thread::sleep(Duration::from_millis(500))).ok())
+            .expect("health");
         assert_eq!(health.status, "ok");
 
         let mut req = SearchRequest {
