@@ -51,6 +51,7 @@ from .engine_common import (  # noqa: F401  (re-exported for callers and tests)
     format_text_with_task,
     cached_model_snapshot,
     hf_hub_cache_dir,
+    pinned_revision,
     has_audio_stream,
     load_audio_input,
     load_image_input,
@@ -179,7 +180,7 @@ def resolve_local_model_path(model_id: str) -> Path:
 
     from huggingface_hub import snapshot_download
 
-    return Path(snapshot_download(model_id, allow_patterns=list(_MODEL_FILES)))
+    return Path(snapshot_download(model_id, revision=pinned_revision(model_id), allow_patterns=list(_MODEL_FILES)))
 
 
 def _load_config(path: Path, mode: ModalityMode) -> Any:

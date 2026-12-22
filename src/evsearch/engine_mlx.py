@@ -59,6 +59,7 @@ from .engine_common import (  # noqa: F401  (re-exported for callers and tests)
     format_text_with_task,
     cached_model_snapshot,
     hf_hub_cache_dir,
+    pinned_revision,
     has_audio_stream,
     load_audio_input,
     load_image_input,
@@ -234,7 +235,8 @@ def resolve_local_model_path(model_id: str) -> Path:
 
     from mlx_vlm.utils import get_model_path
 
-    return get_model_path(model_id)
+    revision = pinned_revision(model_id)
+    return get_model_path(model_id, revision=revision) if revision else get_model_path(model_id)
 
 
 def _gather_vision_position_embeddings(

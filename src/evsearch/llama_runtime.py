@@ -201,24 +201,31 @@ def gguf_file(kind: str, quant: str = DEFAULT_QUANT, *, download: bool = True) -
     from huggingface_hub import hf_hub_download
     from huggingface_hub.errors import LocalEntryNotFoundError
 
+    from .engine_common import pinned_revision
+
+    revision = pinned_revision(GGUF_REPO)
     try:
-        return Path(hf_hub_download(GGUF_REPO, name, local_files_only=True))
+        return Path(hf_hub_download(GGUF_REPO, name, revision=revision, local_files_only=True))
     except LocalEntryNotFoundError:
         if not download:
             return None
-    return Path(hf_hub_download(GGUF_REPO, name))
+    return Path(hf_hub_download(GGUF_REPO, name, revision=revision))
 
 
 def tokenizer_path(*, download: bool = True) -> Path:
     """Local folder with Google's tokenizer for EmbeddingGemma 2 (a few MB, no weights)."""
     from huggingface_hub import snapshot_download
 
+    from .engine_common import pinned_revision
+
+    revision = pinned_revision(TOKENIZER_REPO)
+    patterns = list(_TOKENIZER_FILES)
     try:
-        return Path(snapshot_download(TOKENIZER_REPO, allow_patterns=list(_TOKENIZER_FILES), local_files_only=True))
+        return Path(snapshot_download(TOKENIZER_REPO, revision=revision, allow_patterns=patterns, local_files_only=True))
     except Exception:
         if not download:
             raise
-    return Path(snapshot_download(TOKENIZER_REPO, allow_patterns=list(_TOKENIZER_FILES)))
+    return Path(snapshot_download(TOKENIZER_REPO, revision=revision, allow_patterns=patterns))
 
 
 # --- devices -------------------------------------------------------------------------------------
