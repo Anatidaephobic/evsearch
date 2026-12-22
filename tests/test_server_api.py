@@ -810,3 +810,13 @@ def test_a_small_index_ranks_everything_unless_asked(api, monkeypatch):
     monkeypatch.setattr(ranking_v2, "SMALL_INDEX_CHUNKS", 0)
     gated = client.post("/v1/search", json={"query": "calibration", "scope": "all"}).json()
     assert gated["count"] < everything["count"]
+
+
+def test_no_index_run_while_the_speed_check_goes(api):
+    client, app, *_ = api
+    app.state.runtime_check.running = True
+    try:
+        response = client.post("/v1/watch/run", json={})
+        assert response.status_code == 409 and "speed check" in response.json()["detail"]
+    finally:
+        app.state.runtime_check.running = False

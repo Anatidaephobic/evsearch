@@ -9,7 +9,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 
-use crate::api::{ApiError, Background, FolderCount, Health, Job, LeftOut, WatchConfig, WatchStatus};
+use crate::api::{ApiError, Background, FolderCount, Health, Job, LeftOut, Runtime, WatchConfig, WatchStatus};
 use crate::hotkey::Shortcut;
 use crate::results;
 use crate::settings::Settings;
@@ -58,6 +58,12 @@ pub struct SettingsView {
     engine_message: Option<String>,
     background: Option<Background>,
     background_message: Option<String>,
+    runtime: Option<Runtime>,
+    runtime_message: Option<String>,
+    /// A speed check started from this window is going; restart the server after it if needed.
+    runtime_started: bool,
+    /// This window restarted the server to load what the check picked.
+    restarting: bool,
     _poll: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -87,6 +93,10 @@ impl SettingsView {
             engine_message: None,
             background: None,
             background_message: None,
+            runtime: None,
+            runtime_message: None,
+            runtime_started: false,
+            restarting: false,
             _poll: None,
             _subscriptions: subscriptions,
         };
@@ -119,9 +129,9 @@ impl SettingsView {
         let client = AppState::client(cx);
         let work = cx
             .background_executor()
-            .spawn(async move { (client.watch_status(), client.health(), client.background()) });
+            .spawn(async move { (client.watch_status(), client.health(), client.background(), client.runtime()) });
         cx.spawn(async move |this, cx| {
-            let (status, health, background) = work.await;
+            let (status, health, background, runtime) = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.status = match status {
                     Ok(status) => Load::Ready(status),
@@ -130,6 +140,14 @@ impl SettingsView {
                 this.health = health.ok();
                 if let Ok(background) = background {
                     this.background = Some(background);
+                }
+                if let Ok(runtime) = runtime {
+                    this.runtime_finished(&runtime, cx);
+                    if this.restarting && !runtime.restart_needed {
+                        this.restarting = false;
+                        this.runtime_message = None;
+                    }
+                    this.runtime = Some(runtime);
                 }
                 cx.notify();
             });
@@ -328,6 +346,50 @@ impl SettingsView {
             });
         })
         .detach();
+    }
+
+    fn start_runtime_check(&mut self, cx: &mut Context<Self>) {
+        let client = AppState::client(cx);
+        let work = cx.background_executor().spawn(async move { client.start_runtime_check() });
+        self.runtime_message = None;
+        self.runtime_started = true;
+        if let Some(runtime) = self.runtime.as_mut() {
+            runtime.running = true;
+            runtime.error = None;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(runtime) => this.runtime = Some(runtime),
+                    Err(err) => {
+                        this.runtime_started = false;
+                        this.runtime_message = Some(format!("Couldn't start the check: {err}"));
+                        if let Some(runtime) = this.runtime.as_mut() {
+                            runtime.running = false;
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// After a check started here ends: if it picked a runtime the server can only load at
+    /// start (PyTorch in place of llama.cpp, or back), restart the server this app runs.
+    fn runtime_finished(&mut self, runtime: &Runtime, cx: &mut Context<Self>) {
+        if !self.runtime_started || runtime.running {
+            return;
+        }
+        self.runtime_started = false;
+        if runtime.restart_needed && crate::server::is_ours() {
+            self.runtime_message = Some("Restarting search to use it…".into());
+            self.restarting = true;
+            crate::server::stop_ours();
+            AppState::refresh(cx);
+        }
     }
 
     fn unload_model(&mut self, cx: &mut Context<Self>) {
@@ -652,13 +714,17 @@ impl SettingsView {
             .child(div().text_size(px(12.)).text_color(theme.faint).child("You can change these, and what's left out, under Folders."));
 
         let step_background = section("2. Keep it up to date", theme).child(self.background_row(theme, cx));
-        // The runtime auto-picker's first-run speed check goes here as its own step.
+        let step_runtime = self.runtime_step(status.running, theme, cx);
+        let checking = self.runtime.as_ref().is_some_and(|r| r.running);
+        // Point at the speed check first while it hasn't run; it picks how the index is built.
+        let check_first = self.runtime.as_ref().is_some_and(|r| r.supported && !r.checked);
+        let index_number = if step_runtime.is_some() { "4" } else { "3" };
 
         let shortcut = Shortcut::parse(&Settings::get(cx).shortcut).map(|s| s.display()).unwrap_or_default();
         let files = status.index.files.unwrap_or(0);
         let saved = status.config_saved;
         let notice = self.watch_message.clone().or_else(|| job_notice(status.job.as_ref()));
-        let step_index = section("3. Build your search index", theme)
+        let step_index = section(&format!("{index_number}. Build your search index"), theme)
             .child(div().text_color(theme.muted).child(if status.running {
                 "Reading your files. The first time takes a while; you can close this window and search as it goes.".to_string()
             } else if files > 0 {
@@ -672,9 +738,11 @@ impl SettingsView {
                     d.child(button("setup-cancel", "Stop", false, theme).on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx))))
                 } else if folders.is_empty() {
                     d.child(div().text_color(theme.faint).child("Add a folder first."))
+                } else if checking {
+                    d.child(div().text_color(theme.faint).child("Wait for the speed check to finish."))
                 } else {
                     d.child(
-                        button("setup-start", if files > 0 { "Update now" } else { "Start" }, files == 0, theme)
+                        button("setup-start", if files > 0 { "Update now" } else { "Start" }, files == 0 && !check_first, theme)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !saved {
                                     // Keep the folders shown, so setup doesn't open again next time.
@@ -693,8 +761,61 @@ impl SettingsView {
             .child(intro)
             .child(step_folders)
             .child(step_background)
+            .children(step_runtime)
             .child(step_index)
             .into_any_element()
+    }
+
+    /// Step 3: time evsearch on this computer once (`evsearch tune`) and use the fastest runtime
+    /// that gives the same results. None on a Mac, which has nothing to pick.
+    fn runtime_step(&self, indexing: bool, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let runtime = self.runtime.as_ref()?;
+        if !runtime.supported {
+            return None;
+        }
+        let mut step = section("3. Pick the fastest setup", theme);
+        if runtime.running {
+            step = step.child(div().text_color(theme.muted).child(
+                "Timing evsearch on this computer. This takes about a minute, and other apps may feel slow until it's done.",
+            ));
+        } else if let Some(error) = runtime.error.clone() {
+            step = step
+                .child(div().text_color(theme.red).child(format!("The check didn't finish: {error}")))
+                .child(div().text_color(theme.muted).child("evsearch uses its usual settings until it does."));
+        } else if runtime.checked {
+            step = step
+                .when_some(runtime.summary.clone(), |d, s| d.child(div().text_color(theme.text).child(s)))
+                .when_some(runtime.reason.clone(), |d, r| d.child(div().text_size(px(12.)).text_color(theme.faint).child(r)));
+            if let Some(offer) = &runtime.offer {
+                let gain = offer.gain_percent.map(|g| format!("about {g}% ")).unwrap_or_default();
+                let size = offer.download_gb.map(|gb| format!(" ({gb:.1} GB)")).unwrap_or_default();
+                step = step.child(div().text_color(theme.muted).child(format!(
+                    "PyTorch would index your files {gain}faster here. To add it{size}, run the evsearch installer again and say yes when it asks."
+                )));
+            }
+            if runtime.restart_needed && self.runtime_message.is_none() {
+                step = step.child(div().text_color(theme.accent).child("Close and reopen evsearch to switch to it."));
+            }
+        } else {
+            step = step.child(div().text_color(theme.muted).child(
+                "evsearch times itself on this computer once, to pick the fastest way to run here that gives the same results. It takes about a minute.",
+            ));
+        }
+        step = step.when_some(self.runtime_message.clone(), |d, m| d.child(div().text_color(theme.accent).child(m)));
+        if !runtime.running {
+            let label = if runtime.error.is_some() { "Try again" } else if runtime.checked { "Check again" } else { "Check now" };
+            step = step.child(div().flex().gap(px(8.)).pt(px(4.)).map(|d| {
+                if indexing {
+                    d.child(div().text_color(theme.faint).child("Wait for the index update to finish."))
+                } else {
+                    d.child(
+                        button("setup-runtime", label, !runtime.checked, theme)
+                            .on_click(cx.listener(|this, _, _, cx| this.start_runtime_check(cx))),
+                    )
+                }
+            }));
+        }
+        Some(step.into_any_element())
     }
 }
 

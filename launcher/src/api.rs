@@ -199,6 +199,36 @@ pub struct Background {
     pub enabled: bool,
 }
 
+/// PyTorch would be worth its download on this computer (`evsearch tune` found it faster).
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct RuntimeOffer {
+    #[serde(default)]
+    pub gain_percent: Option<u32>,
+    #[serde(default)]
+    pub download_gb: Option<f64>,
+}
+
+/// The runtime speed check (`evsearch tune`) and what it picked, in words ready to show.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Runtime {
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default)]
+    pub checked: bool,
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub offer: Option<RuntimeOffer>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub restart_needed: bool,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct WatchConfigPayload {
     #[serde(default)]
@@ -433,6 +463,14 @@ impl Client {
 
     pub fn warm(&self) -> Result<Value, ApiError> {
         read_json(self.agent.post(&self.url("/v1/warm")).send_empty())
+    }
+
+    pub fn runtime(&self) -> Result<Runtime, ApiError> {
+        read_json(self.agent.get(&self.url("/v1/runtime")).call())
+    }
+
+    pub fn start_runtime_check(&self) -> Result<Runtime, ApiError> {
+        read_json(self.agent.post(&self.url("/v1/runtime/check")).send_empty())
     }
 
     pub fn unload(&self) -> Result<Value, ApiError> {
