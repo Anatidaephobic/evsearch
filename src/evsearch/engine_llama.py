@@ -120,8 +120,23 @@ class EmbeddingEngine(EngineBase):
 
     # --- lifecycle ------------------------------------------------------------------
 
+    def _drop_dead_server(self) -> None:
+        """Forget a llama-server that exited by itself, so the next request starts a new one.
+
+        A driver reset, a game taking all the graphics memory or a crash can end it. Without
+        this the engine still counts as loaded, and every search after that fails.
+        """
+        if self._server is not None and not self._server.running:
+            self.unload(keep_tokenizer=True)
+
+    def ensure_mode(self, needed: ModalityMode) -> None:
+        with self._lock:
+            self._drop_dead_server()
+            super().ensure_mode(needed)
+
     def load(self, mode: ModalityMode = "all", *, force_reload: bool = False) -> None:
         with self._lock:
+            self._drop_dead_server()
             if not force_reload and _mode_satisfies(self._active_mode, mode):
                 self._last_used_at = time.monotonic()
                 return
