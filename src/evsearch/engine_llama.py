@@ -290,8 +290,10 @@ def _image_bytes(src: Union[str, Path, Image.Image, bytes]) -> bytes:
             if im is not src:
                 im.close()
             im = big
+        # Uncompressed BMP gives llama-server the same pixels as a PNG without the PNG encode
+        # (31 ms down to 10 ms per photo on an RTX 2060 SUPER PC, same embeddings).
         buf = io.BytesIO()
-        im.save(buf, format="PNG", compress_level=1)
+        im.save(buf, format="BMP")
         return buf.getvalue()
     finally:
         if im is not src:
