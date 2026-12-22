@@ -306,13 +306,13 @@ class LlamaServer:
         # The key goes in a file only this user can read, not on the command line, where other
         # users can see it. llama-server reads it once at start, so the file goes right after.
         fd, key_file = tempfile.mkstemp(prefix="evsearch-llama-", suffix=".key")
-        with os.fdopen(fd, "w", encoding="ascii") as fh:
-            fh.write(self._key)
-        args += ["--api-key-file", key_file]
-        self.log_path.parent.mkdir(parents=True, exist_ok=True)
-        self._log = self.log_path.open("wb")
-        t0 = time.perf_counter()
         try:
+            with os.fdopen(fd, "w", encoding="ascii") as fh:
+                fh.write(self._key)
+            args += ["--api-key-file", key_file]
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            self._log = self.log_path.open("wb")
+            t0 = time.perf_counter()
             self._start_process(args, timeout)
         finally:
             Path(key_file).unlink(missing_ok=True)
