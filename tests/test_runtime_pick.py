@@ -115,6 +115,26 @@ def test_pinned_assets_have_hashes() -> None:
         assert len(sha) == 64, key
 
 
+def test_a_dead_llama_server_is_started_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    from evsearch import engine_llama
+
+    class ExitedServer:
+        running = False
+        stopped = False
+
+        def stop(self) -> None:
+            self.stopped = True
+
+    engine = engine_llama.EmbeddingEngine()
+    dead = ExitedServer()
+    engine._server = engine._model = dead
+    engine._active_mode = "all"
+    loads: list = []
+    monkeypatch.setattr(engine, "load", lambda mode="all", **kw: loads.append(mode))
+    engine.ensure_mode("text")
+    assert dead.stopped and loads == ["text"]
+
+
 def test_reference_quantization_round_trip(tmp_path: Path) -> None:
     rng = np.random.default_rng(3)
     vecs = {"text_docs": _unit(rng, 48, 768), "image": _unit(rng, 8, 768)}
