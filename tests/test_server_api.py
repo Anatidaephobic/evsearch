@@ -785,3 +785,17 @@ def test_background_updates_save_the_folders_first(api, tmp_path, monkeypatch):
     client.put("/v1/watch/background", json={"enabled": True})
     assert calls[-1]["config_path"] == tmp_path / "watch_config.json"
     assert client.put("/v1/watch/background", json={"enabled": False}).json()["enabled"] is False
+
+
+def test_a_small_index_ranks_everything_unless_asked(api, monkeypatch):
+    client, *_ = api
+    everything = client.post("/v1/search", json={"query": "calibration", "scope": "all", "min_z": 0}).json()
+    default = client.post("/v1/search", json={"query": "calibration", "scope": "all"}).json()
+    assert default["count"] == everything["count"] > 0
+    # An explicit gate still applies, and a big index keeps the default gate.
+    strict = client.post("/v1/search", json={"query": "calibration", "scope": "all", "min_z": 50}).json()
+    assert strict["count"] < everything["count"]
+    from evsearch import ranking_v2
+    monkeypatch.setattr(ranking_v2, "SMALL_INDEX_CHUNKS", 0)
+    gated = client.post("/v1/search", json={"query": "calibration", "scope": "all"}).json()
+    assert gated["count"] < everything["count"]

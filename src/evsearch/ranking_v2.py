@@ -27,6 +27,11 @@ DIR_BOOST_CAP = 0.75
 COV_POWER = 1.5
 WEAK_HIT_RATIO = 0.5
 DEFAULT_MEANING_WEIGHT = 1.0
+# Below this many indexed pieces, search ranks everything instead of applying the default
+# semantic gate. Its z-scores compare a hit with the rest of the index, and with only a few
+# hundred pieces they swing so much that the gate can hide the best match: in a fresh index,
+# a note about a Lisbon trip didn't show for "weekend trip to portugal" while a photo did.
+SMALL_INDEX_CHUNKS = 500
 SCOPE_WORDS_WEIGHT: dict[str, float] = {
     "personal": 2.0,
     "code": 1.0,
@@ -634,6 +639,14 @@ def _resolve_query_mode(
     if has_vec or has_text:
         return "text"
     return None
+
+
+def default_min_z(min_z: Optional[float], chunks: int) -> Optional[float]:
+    """The `min_z` to search with: what was asked for, else no gate while the index is small.
+
+    The weak-hit cut-off still sorts the likely results from the rest.
+    """
+    return 0.0 if min_z is None and chunks < SMALL_INDEX_CHUNKS else min_z
 
 
 def _resolve_effective_z_gate(z_gate: Optional[float], min_z: Optional[float]) -> Optional[float]:

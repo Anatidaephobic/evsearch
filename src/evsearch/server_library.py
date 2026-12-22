@@ -282,7 +282,7 @@ def build_library_router(
         return rows
 
     def run_search(req: SearchRequest) -> dict[str, Any]:
-        from .ranking_v2 import search_v2
+        from .ranking_v2 import default_min_z, search_v2
 
         query_text = (req.query or "").strip() or None
         has_media = bool(req.image or req.audio or req.video)
@@ -313,7 +313,7 @@ def build_library_router(
                 # File-level filters run after ranking; rank every file so none is cut off by top_k.
                 top_k=stats["files"] if post_filter and req.top_k else req.top_k,
                 group_by_file=req.group_by_file,
-                min_z=req.min_z,
+                min_z=default_min_z(req.min_z, stats["chunks"]),
                 languages=validate_modalities(req.languages),
                 roles=validate_modalities(req.roles),
                 exclude_noise=req.exclude_noise,

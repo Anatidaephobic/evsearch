@@ -75,8 +75,6 @@ evsearch search --image reference.jpg
 evsearch search "binary search implementation" --scope code
 ```
 
-If your index is small and image or audio results are missing, add `--min-z 0`.
-
 ## Run the search window
 
 The install script installs it. The default shortcut is ⌥⌘Space on macOS and Ctrl+Alt+Space on Windows. The launcher starts `evsearch serve` by itself when it needs it.
