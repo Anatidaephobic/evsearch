@@ -1,0 +1,77 @@
+name: Install test
+
+# Runs install.sh the way a new user would, on a fresh Linux and Apple Silicon macOS runner:
+# uv, the evsearch command, the model, the search window when a release exists and (Linux) llama.cpp plus the runtime check, then a tiny
+# index and search. Downloads about 1 GB, so it only runs when the installer's inputs change.
+
+on:
+  pull_request:
+    paths:
+      - install.sh
+      - pyproject.toml
+      - uv.lock
+      - src/evsearch/llama_runtime.py
+      - src/evsearch/runtime_pick.py
+      - .github/workflows/install-test.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: install-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: install.sh on ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-latest
+          - name: macOS (Apple Silicon)
+            os: macos-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      # The runner images ship uv; hide it so the installer has to fetch its own, as on a new computer.
+      - name: Hide the runner's uv
+        run: |
+          for uv in $(which -a uv uvx 2>/dev/null); do sudo mv "$uv" "$uv.hidden"; done
+          ! command -v uv
+
+      # No desktop is open in CI, so the search window is downloaded (when a release exists) but not opened.
+      - name: Install from the clone
+        env:
+          EVSEARCH_NO_START: "1"
+        run: sh ./install.sh
+
+      - name: Install again, piped like curl | sh (the update path)
+        working-directory: ${{ runner.temp }}
+        env:
+          EVSEARCH_NO_START: "1"
+          EVSEARCH_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          # Piped from another folder, so it downloads the source archive like the README's one-liner.
+          cat "$GITHUB_WORKSPACE/install.sh" | sh
+
+      - name: Index and search a small folder
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          mkdir -p "$RUNNER_TEMP/notes"
+          echo "The quarterly budget review moved to Thursday afternoon." > "$RUNNER_TEMP/notes/budget.txt"
+          echo "Remember to water the tomato plants on the balcony." > "$RUNNER_TEMP/notes/garden.txt"
+          db="$RUNNER_TEMP/test.db"
+          evsearch index --deep --db "$db" "$RUNNER_TEMP/notes"
+          # Two files are too few for the usual relevance cut-off (--min-z), so turn it off and check
+          # that the closer file ranks first for a query that shares no words with it.
+          evsearch search --db "$db" --min-z 0 -k 1 "when is the money meeting" | tee "$RUNNER_TEMP/out.txt"
+          grep -q budget.txt "$RUNNER_TEMP/out.txt"
+          # And a plain word search with the defaults.
+          evsearch search --db "$db" "tomato" | tee "$RUNNER_TEMP/out2.txt"
+          grep -q garden.txt "$RUNNER_TEMP/out2.txt"
+          evsearch info
