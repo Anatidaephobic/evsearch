@@ -87,11 +87,25 @@ def security_of(pipe) -> str:
     return C.wstring_at(text)
 
 
+def as_windows_writes_it(sddl: str) -> str:
+    """Windows shortens some account IDs (the built-in administrator is "LA")."""
+    advapi32 = C.WinDLL("advapi32")
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        W.LPCWSTR, W.DWORD, C.POINTER(C.c_void_p), C.c_void_p]
+    advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+        C.c_void_p, W.DWORD, W.DWORD, C.POINTER(C.c_void_p), C.c_void_p]
+    descriptor, text = C.c_void_p(), C.c_void_p()
+    assert advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, C.byref(descriptor), None)
+    assert advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+        descriptor, 1, 0x5, C.byref(text), None)
+    return C.wstring_at(text)
+
+
 def test_only_this_account_is_let_in(server):
     name, proc, _ = server
     sid = windows_private.user_sid()
     with connect(name, proc) as pipe:
-        assert security_of(pipe) == f"O:{sid}D:P(A;;FA;;;{sid})"
+        assert security_of(pipe) == as_windows_writes_it(f"O:{sid}D:P(A;;FA;;;{sid})")
         health(pipe)
 
 

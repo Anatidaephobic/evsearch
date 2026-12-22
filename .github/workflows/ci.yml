@@ -179,8 +179,9 @@ jobs:
           uv sync --locked --extra torch
           fx="$RUNNER_TEMP/lfx"
           uv run --no-sync python launcher/tests/fixture.py "$fx"
+          # The index records the model's path as Windows writes it, so give the server the same.
           uv run --no-sync evsearch serve --db "$fx/index_v2.db" --watch-config "$fx/watch_config.json" \
-            --state-dir "$fx/watch_state" --model "$fx/tiny-model" --dtype fp32 \
+            --state-dir "$fx/watch_state" --model "$(cygpath -w "$fx/tiny-model")" --dtype fp32 \
             > "$RUNNER_TEMP/serve.log" 2>&1 &
           cd launcher
           EVSEARCH_LAUNCHER_LIVE_URL=http://127.0.0.1:8174 cargo test --locked live_server -- --nocapture
