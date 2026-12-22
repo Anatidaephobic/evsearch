@@ -342,6 +342,7 @@ def build_watch_router(
     command_prefix: Optional[list[str]] = None,
     before_run: Optional[Callable[[], None]] = None,
     background: Any = None,
+    blocked: Optional[Callable[[], Optional[str]]] = None,
 ) -> APIRouter:
     """Watch routes. `command_prefix` replaces `python -m evsearch.cli` (tests use a stand-in)."""
     router = APIRouter()
@@ -544,6 +545,9 @@ def build_watch_router(
     def start_run(req: RunRequest = Body(default_factory=RunRequest)) -> dict[str, Any]:
         if runner.is_running():
             raise HTTPException(status_code=409, detail="A Watch run started here is still going.")
+        why = blocked() if blocked is not None else None
+        if why and not req.dry_run:
+            raise HTTPException(status_code=409, detail=why)
         if not req.dry_run:
             report = watch_settings.read_report(db_path())
             if report and report.get("state") == "running":

@@ -171,6 +171,12 @@ fn spawn(program: &Path, port: u16, private: bool) -> std::io::Result<Child> {
     command.spawn()
 }
 
+/// Whether the server running now is one this app started.
+pub fn is_ours() -> bool {
+    let mut child = CHILD.lock().unwrap_or_else(|e| e.into_inner());
+    child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+}
+
 /// Stops the server if this app started it.
 pub fn stop_ours() {
     let mut child = CHILD.lock().unwrap_or_else(|e| e.into_inner());

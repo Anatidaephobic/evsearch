@@ -174,7 +174,9 @@ def create_app(
     and local clients like Raycast don't, are refused unless the origin is in `allowed_origins`.
     """
     from . import watch_settings
+    from .engine_common import BACKEND
     from .server_library import build_library_router
+    from .server_runtime import RuntimeCheck, build_runtime_router
     from .server_watch import WatchJobRunner, build_watch_router
     engine = EmbeddingEngine(
         model_id=model_id or DEFAULT_MODEL_ID,
@@ -211,6 +213,7 @@ def create_app(
             # A Watch run started here stops with the server; its progress so far stays saved.
             # Called directly: the server is shutting down, so a short wait here blocks nothing.
             watch_runner.close()
+            runtime_check.close()
             engine.unload()
 
     app = FastAPI(
@@ -228,6 +231,8 @@ def create_app(
     ).expanduser().absolute()
     watch_runner = WatchJobRunner()
     app.state.watch_runner = watch_runner
+    runtime_check = RuntimeCheck([*(watch_command_prefix or [sys.executable, "-m", "evsearch.cli"]), "tune", "--json"])
+    app.state.runtime_check = runtime_check
     hosts = None if allowed_hosts is None else frozenset(h.strip("[]").lower() for h in allowed_hosts)
     origins = frozenset(o.rstrip("/").lower() for o in allowed_origins)
 
@@ -322,6 +327,13 @@ def create_app(
         command_prefix=watch_command_prefix,
         # Free this server's weights first: the Watch child loads its own copy.
         before_run=lambda: engine.unload(keep_tokenizer=True),
+        blocked=lambda: "Wait for the speed check to finish first." if runtime_check.running else None,
+    ))
+    app.include_router(build_runtime_router(
+        check=runtime_check,
+        backend=BACKEND,
+        unload=lambda: engine.unload(keep_tokenizer=True),
+        watch_busy=watch_runner.is_running,
     ))
 
     @app.get("/health")
@@ -373,10 +385,10 @@ def create_app(
         """Start loading the model in the background, so a search that follows soon doesn't wait.
 
         The search window calls this when it opens, because loading after a break takes several
-        seconds. It returns at once, and does nothing while an update started here is running.
+        seconds. It returns at once, and does nothing while an update or the speed check started here is running.
         """
         loaded = bool(getattr(engine, "is_loaded", False))
-        if not loaded and not watch_runner.is_running() and warming.acquire(blocking=False):
+        if not loaded and not watch_runner.is_running() and not runtime_check.running and warming.acquire(blocking=False):
             threading.Thread(target=warm_up, name="evsearch-warm-up", daemon=True).start()
         return {"loaded": loaded}
 
