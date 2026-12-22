@@ -152,6 +152,12 @@ def test_only_local_clients_are_served(tmp_path):
         assert client.get("/health", headers={"host": "[::1]:8174"}).status_code == 200
         assert client.get("/health", headers={"host": "rebind.example:8174"}).status_code == 403
         assert client.get("/health", headers={"origin": "https://example.com"}).status_code == 403
+        # An <img> on another site sends no Origin, only Sec-Fetch-Site.
+        for site in ("cross-site", "same-site"):
+            r = client.get("/v1/thumbnail", params={"path": "/x.jpg"}, headers={"sec-fetch-site": site})
+            assert r.status_code == 403
+        # Typing the address in the browser itself is fine.
+        assert client.get("/health", headers={"sec-fetch-site": "none"}).status_code == 200
         # A browser can't send JSON as a "simple" cross-site request; text/plain is refused.
         r = client.post("/v1/search", content='{"query": "x"}', headers={"content-type": "text/plain"})
         assert r.status_code == 422
