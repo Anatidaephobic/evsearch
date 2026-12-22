@@ -7,6 +7,7 @@ use gpui::{
 
 use crate::launcher::{self, Launcher};
 use crate::settings_view::{Page, SettingsView};
+use crate::state::AppState;
 
 #[derive(Default)]
 struct Windows {
@@ -39,6 +40,17 @@ fn launcher_active(cx: &mut App) -> bool {
     handle.update(cx, |_, window, _| window.is_window_active()).unwrap_or(false)
 }
 
+/// Asks the server to load the model now, while you type, so the first search after a break
+/// doesn't wait for it. It returns at once, and a server too old to know the call says 404.
+fn warm_up(cx: &mut App) {
+    let client = AppState::client(cx);
+    cx.background_executor()
+        .spawn(async move {
+            let _ = client.warm();
+        })
+        .detach();
+}
+
 /// The shortcut and the menu bar's Open both come here: show the launcher, or hide it if it's
 /// already in front.
 pub fn toggle_launcher(cx: &mut App) {
@@ -55,6 +67,7 @@ pub fn toggle_launcher(cx: &mut App) {
 }
 
 pub fn show_launcher(cx: &mut App) {
+    warm_up(cx);
     if let Some(handle) = windows(cx).launcher {
         if handle
             .update(cx, |_, window, cx| {

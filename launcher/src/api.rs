@@ -421,6 +421,10 @@ impl Client {
         read_json(self.agent.put(&self.url("/v1/watch/background")).send_json(&body))
     }
 
+    pub fn warm(&self) -> Result<Value, ApiError> {
+        read_json(self.agent.post(&self.url("/v1/warm")).send_empty())
+    }
+
     pub fn unload(&self) -> Result<Value, ApiError> {
         read_json(self.agent.post(&self.url("/v1/unload")).send_empty())
     }

@@ -6,6 +6,7 @@ import asyncio
 import base64
 import contextvars
 import sys
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -24,7 +25,7 @@ from .engine import (
     ModalityMode,
     MultimodalItem,
 )
-from .store_v2 import DEFAULT_DB_V2_PATH
+from .store_v2 import DEFAULT_DB_V2_PATH, StoreV2
 from .watch_v2 import InteractiveGPUGate, default_interactive_lock_path
 
 # Per-request timings, filled in by `embed_query` (which runs in a worker thread with a copy of
@@ -341,6 +342,38 @@ def create_app(
                 }
             ],
         }
+
+    warming = threading.Lock()
+
+    def index_has_vectors() -> bool:
+        path = app.state.db_path
+        if not path.is_file():
+            return False
+        with StoreV2(path) as store:
+            return bool(store.stats()["vectors"])
+
+    def warm_up() -> None:
+        try:
+            # With nothing indexed, a search doesn't need the model, so don't load it.
+            if index_has_vectors():
+                with gate.interactive():
+                    engine.embed_texts(["warm up"], task="SearchQuery")
+        except Exception as exc:  # The search that follows reports any real problem.
+            print(f"[{time.strftime('%H:%M:%S')}] warm-up failed: {exc}", file=sys.stderr, flush=True)
+        finally:
+            warming.release()
+
+    @app.post("/v1/warm", status_code=202)
+    async def warm() -> dict[str, Any]:
+        """Start loading the model in the background, so a search that follows soon doesn't wait.
+
+        The search window calls this when it opens, because loading after a break takes several
+        seconds. It returns at once, and does nothing while an update started here is running.
+        """
+        loaded = bool(getattr(engine, "is_loaded", False))
+        if not loaded and not watch_runner.is_running() and warming.acquire(blocking=False):
+            threading.Thread(target=warm_up, name="evsearch-warm-up", daemon=True).start()
+        return {"loaded": loaded}
 
     @app.post("/v1/unload")
     async def unload_model() -> dict[str, Any]:
