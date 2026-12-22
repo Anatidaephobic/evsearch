@@ -462,7 +462,14 @@ impl Launcher {
             cx.notify();
             return;
         }
-        cx.open_with_system(Path::new(&hit.file_path));
+        let path = Path::new(&hit.file_path);
+        if runs_when_opened(path) {
+            // Opening a script with the system's default app can run it (on Windows a .js file
+            // runs in Windows Script Host). Show it in its folder instead.
+            cx.reveal_path(path);
+        } else {
+            cx.open_with_system(path);
+        }
         self.dismiss_window(window, cx);
     }
 
@@ -1495,5 +1502,31 @@ pub fn shortcut_label(binding: &str) -> String {
         if mac { format!("⌘{key}") } else { format!("Ctrl+{key}") }
     } else {
         key
+    }
+}
+
+/// Files that the system's default app may run rather than show: scripts and programs.
+fn runs_when_opened(path: &Path) -> bool {
+    const RUNNABLE: &[&str] = &[
+        "bat", "cmd", "com", "exe", "msi", "scr", "ps1", "psm1", "vbs", "vbe", "js", "jse", "mjs", "cjs",
+        "wsf", "wsh", "hta", "jar", "py", "pyw", "sh", "bash", "zsh", "fish", "rb", "php", "lua", "command",
+        "lnk", "url", "app",
+    ];
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| RUNNABLE.iter().any(|r| e.eq_ignore_ascii_case(r)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scripts_are_shown_not_run() {
+        assert!(runs_when_opened(Path::new("C:/Users/me/Downloads/invoice.js")));
+        assert!(runs_when_opened(Path::new("/home/me/setup.SH")));
+        assert!(!runs_when_opened(Path::new("/home/me/notes.md")));
+        assert!(!runs_when_opened(Path::new("/home/me/photo.jpg")));
+        assert!(!runs_when_opened(Path::new("/home/me/Makefile")));
     }
 }
