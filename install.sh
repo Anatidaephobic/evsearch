@@ -42,7 +42,7 @@ ask() {
     # Read from the terminal, since stdin is this script when it's piped from curl.
     [ -r /dev/tty ] || return 1
     printf '%s [Y/n] ' "$1"
-    read -r answer < /dev/tty || return 1
+    read -r answer < /dev/tty || { echo; return 1; }
     case "$answer" in ""|[Yy]*) return 0 ;; *) return 1 ;; esac
 }
 
@@ -70,11 +70,15 @@ UV="$(find_uv)"
 if [ -z "$UV" ]; then
     say "Installing uv, the Python package manager evsearch uses (https://docs.astral.sh/uv/)"
     [ "${EVSEARCH_NO_MODIFY_PATH:-}" = "1" ] && export UV_NO_MODIFY_PATH=1
+    UV_TMP="$(mktemp)"
+    # Download first, so a failed download stops here instead of running half a script.
     if command -v curl >/dev/null 2>&1; then
-        curl -LsSf https://astral.sh/uv/install.sh | sh
+        curl -LsSf https://astral.sh/uv/install.sh -o "$UV_TMP" || fail "Couldn't download uv's installer from astral.sh."
     else
-        wget -qO- https://astral.sh/uv/install.sh | sh
+        wget -qO "$UV_TMP" https://astral.sh/uv/install.sh || fail "Couldn't download uv's installer from astral.sh."
     fi
+    sh "$UV_TMP" || fail "uv's installer failed. See the messages above."
+    rm -f "$UV_TMP"
     UV="$(find_uv)"
     [ -n "$UV" ] || fail "uv was installed but can't be found. Open a new terminal and run this installer again."
 fi
@@ -266,7 +270,7 @@ fi
 
 if [ "${EVSEARCH_SKIP_MODEL:-}" != "1" ]; then
     say "Downloading the EmbeddingGemma 2 model (about 1 GB, only the first time)"
-    "$EVSEARCH" pull
+    "$EVSEARCH" pull || fail "Couldn't download the model. Check your internet connection and run this installer again."
     if [ "$OS" = "Linux" ]; then
         say "Checking which runtime is fastest on this computer (about a minute)"
         TUNE="$("$EVSEARCH" tune --json 2>/dev/null || true)"
