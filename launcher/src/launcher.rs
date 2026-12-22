@@ -86,7 +86,7 @@ pub enum QueryBy {
 enum Status {
     Idle,
     Searching { started: Instant, slow: bool },
-    Done { took: Duration },
+    Done,
     Failed(String),
 }
 
@@ -332,7 +332,7 @@ impl Launcher {
                             None => all.hits.into_iter().filter(|h| filter.matches(h)).collect(),
                         };
                         this.set_hits(hits, cx);
-                        this.status = Status::Done { took: started.elapsed() };
+                        this.status = Status::Done;
                     }
                     Err(err) => {
                         this.status = Status::Failed(friendly_error(&err));
@@ -842,14 +842,7 @@ impl Launcher {
     fn render_chips(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let counts = results::counts(&self.all_hits);
         let watch_files = AppState::entity(cx).read(cx).watch.as_ref().and_then(|w| w.files_indexed);
-        let timing = match &self.status {
-            Status::Done { took } => {
-                let ms = took.as_millis();
-                match watch_files {
-                    Some(files) => format!("{ms} ms · {} files", results::thousands(files)),
-                    None => format!("{ms} ms"),
-                }
-            }
+        let status = match &self.status {
             Status::Searching { slow: true, .. } => "Getting ready…".into(),
             Status::Searching { .. } => "Searching…".into(),
             _ => watch_files.map(|f| format!("{} files", results::thousands(f))).unwrap_or_default(),
@@ -882,7 +875,7 @@ impl Launcher {
                     .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, cx)))
             }))
             .child(div().flex_1())
-            .child(div().text_size(px(12.)).text_color(theme.faint).child(timing))
+            .child(div().text_size(px(12.)).text_color(theme.faint).child(status))
     }
 
     fn render_results(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -1171,7 +1164,7 @@ impl Launcher {
                 .flex()
                 .gap(px(6.))
                 .items_center()
-                .child(format!("{} · score {:.2}", results::kind_label(&hit.kind), hit.score))
+                .child(results::kind_label(&hit.kind))
                 .child(
                     div()
                         .px(px(5.))
