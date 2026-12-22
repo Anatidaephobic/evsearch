@@ -1026,12 +1026,20 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
     from .server import LOOPBACK_HOSTS, create_app
 
+    windows = sys.platform == "win32"
+    if args.pipe and not windows:
+        print("--pipe is only for Windows.", file=sys.stderr)
+        return 2
+    # On Windows the private pipe is the default, and a network port only opens when asked for.
+    tcp = not windows or args.host is not None or args.port is not None
+    host = args.host or "127.0.0.1"
+    port = 8174 if args.port is None else args.port
     try:
-        loopback = args.host == "localhost" or ipaddress.ip_address(args.host).is_loopback
+        loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
     except ValueError:
         loopback = False
     if not loopback:
-        print(f"Warning: --host {args.host} lets other machines reach this server, including search over "
+        print(f"Warning: --host {host} lets other machines reach this server, including search over "
               "your indexed files. Keep the default 127.0.0.1 unless you mean that.", file=sys.stderr)
     app = create_app(
         model_id=args.model,
@@ -1044,8 +1052,14 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         watch_config_path=Path(args.watch_config) if args.watch_config else None,
         allowed_hosts=LOOPBACK_HOSTS if loopback else None,
     )
+    if not tcp:
+        where = "a private pipe that only your account can open"
+    else:
+        where = f"http://{host}:{port}" + (" and a private pipe" if windows else "")
+        if windows:
+            print(f"Note: every account on this computer can reach port {port}.", file=sys.stderr)
     print(
-        f"Starting evsearch server on http://{args.host}:{args.port} "
+        f"Starting evsearch server on {where} "
         f"(model={resolve_model_id(args.model)}, preload={args.preload}, "
         f"idle_timeout={args.idle_timeout}s)",
         file=sys.stderr,
@@ -1056,7 +1070,14 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     if parent is not None:
         _parent_watch.watch(parent, _parent_watch.exit_now)
     # A model load or a long request can hold a graceful shutdown open; don't wait on it for long.
-    uvicorn.run(app, host=args.host, port=args.port, log_level=args.log_level, timeout_graceful_shutdown=3)
+    options = {"host": host, "port": port, "log_level": args.log_level, "timeout_graceful_shutdown": 3}
+    if windows:
+        from . import windows_private
+
+        config = uvicorn.Config(app, loop="asyncio", **options)
+        windows_private.run_server(config, windows_private.pipe_name(), tcp=tcp)
+    else:
+        uvicorn.run(app, **options)
     return 0
 
 
@@ -1543,8 +1564,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_srv = sub.add_parser("serve", help="Start an on-demand OpenAI-compatible + multimodal local HTTP server.")
     _add_dtype_arg(p_srv)
     p_srv.add_argument("--model", default=DEFAULT_MODEL_ID)
-    p_srv.add_argument("--host", default="127.0.0.1")
-    p_srv.add_argument("--port", type=int, default=8174)
+    p_srv.add_argument("--host", default=None, help="Network address to listen on (default 127.0.0.1).")
+    p_srv.add_argument("--port", type=int, default=None,
+                       help="Network port (default 8174). On Windows the server only listens on a private pipe "
+                            "unless you give --port or --host. Every account on the computer can reach a port.")
+    p_srv.add_argument("--pipe", action="store_true",
+                       help="Windows: serve the pipe only your account can open. This is the default there.")
     p_srv.add_argument("--mode", choices=["text", "vision", "audio", "all"], default="all", help="Modality profile when --preload is set.")
     p_srv.add_argument("--preload", action="store_true", help="Load weights immediately on startup instead of lazily on first request.")
     p_srv.add_argument("--idle-timeout", type=int, default=300, help="Seconds of inactivity before unloading weights from RAM (0=never). Default: 300.")
