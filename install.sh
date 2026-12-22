@@ -14,7 +14,8 @@
 # Settings, as environment variables:
 #   EVSEARCH_GPU=auto|cpu      Linux only. Install PyTorch straight away (auto lets uv pick CUDA,
 #                             ROCm or CPU from your drivers) instead of llama.cpp first.
-#   EVSEARCH_REF=main          branch or tag to install when not run from a clone
+#   EVSEARCH_REF=v0.2.0        branch or tag to install when not run from a clone (default: the
+#                             newest release, or main until there is one)
 #   EVSEARCH_SKIP_MODEL=1      don't download the model now
 #   EVSEARCH_NO_MODIFY_PATH=1  don't add the evsearch folder to your PATH
 #   EVSEARCH_YES=1             answer yes to every question (installing ffmpeg with Homebrew)
@@ -30,7 +31,7 @@ REPO="Anatidaephobic/evsearch"
 PACKAGE="evsearch"
 PYTHON="3.13"
 GPU="${EVSEARCH_GPU:-}"
-REF="${EVSEARCH_REF:-main}"
+REF="${EVSEARCH_REF:-}"
 
 say() { printf '\033[36m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[33mwarning:\033[0m %s\n' "$*" >&2; }
@@ -101,6 +102,14 @@ if [ -n "$HERE" ] && [ -f "$HERE/pyproject.toml" ] && grep -q "name = \"$PACKAGE
     SOURCE="$HERE"
     say "Installing from this folder: $SOURCE"
 else
+    if [ -z "$REF" ]; then
+        # The newest release, which matches the search window it downloads. main until there is one.
+        api="https://api.github.com/repos/$REPO/releases/latest"
+        if command -v curl >/dev/null 2>&1; then latest="$(curl -fsSL "$api" 2>/dev/null || true)"
+        else latest="$(wget -qO- "$api" 2>/dev/null || true)"; fi
+        REF="$(printf '%s\n' "$latest" | tr ',' '\n' | sed -n 's/.*"tag_name": *"\(v[0-9][0-9A-Za-z.-]*\)".*/\1/p' | head -n 1)"
+        [ -n "$REF" ] || REF=main
+    fi
     say "Downloading evsearch ($REF)"
     mkdir "$TMP/src"
     if command -v curl >/dev/null 2>&1; then

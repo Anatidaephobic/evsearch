@@ -20,8 +20,9 @@ param(
     [string]$Gpu = $env:EVSEARCH_GPU,
     # AMD only: your card's gfx target (for example gfx1012), if the installer can't tell it from the name.
     [string]$GfxTarget = $env:EVSEARCH_GFX,
-    # The branch or tag to install when not run from a clone.
-    [string]$Ref = $(if ($env:EVSEARCH_REF) { $env:EVSEARCH_REF } else { "main" }),
+    # The branch or tag to install when not run from a clone. Default: the newest release, or main
+    # until there is one.
+    [string]$Ref = $env:EVSEARCH_REF,
     # Don't download the model now (evsearch downloads it the first time it needs it).
     [switch]$SkipModel = ($env:EVSEARCH_SKIP_MODEL -eq "1"),
     # Don't add the evsearch folder to your PATH.
@@ -156,6 +157,14 @@ if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "pyproject.toml")) -a
     $Source = $PSScriptRoot
     Say "Installing from this folder: $Source"
 } else {
+    if (-not $Ref) {
+        # The newest release, which matches the search window it downloads. main until there is one.
+        $Ref = "main"
+        try {
+            $latest = (Invoke-RestMethod -UseBasicParsing "https://api.github.com/repos/$Repo/releases/latest").tag_name
+            if ($latest -match '^v\d[0-9A-Za-z.-]*$') { $Ref = $latest }
+        } catch { }
+    }
     Say "Downloading evsearch ($Ref)"
     $zip = Join-Path $Temp "source.zip"
     Invoke-WebRequest -UseBasicParsing "https://github.com/$Repo/archive/$Ref.zip" -OutFile $zip
