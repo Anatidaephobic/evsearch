@@ -60,7 +60,7 @@ def _add_media_args(parser: argparse.ArgumentParser) -> None:
         type=int,
         default=None,
         choices=[70, 140, 280, 560, 1120],
-        help="Vision soft-token budget per image/frame (default: 280 image / 140 video).",
+        help="Vision soft-token budget per image/frame (default: 140).",
     )
     parser.add_argument("--fps", type=int, default=1, help="Video sampling FPS (default: 1).")
     parser.add_argument(

@@ -33,6 +33,7 @@ from .engine_common import (  # noqa: F401  (re-exported for callers and tests)
     NATIVE_DIM,
     TASK_PROMPTS,
     TORCH_DEFAULT_MODEL_ID,
+    DEFAULT_IMAGE_SOFT_TOKENS,
     VALID_SOFT_TOKENS,
     Backend,
     ModalityMode,
@@ -51,6 +52,7 @@ from .engine_common import (  # noqa: F401  (re-exported for callers and tests)
     resolve_task_prefix,
     select_backend,
     truncate_and_normalize,
+    vision_image_size,
 )
 from .text_probe import TextLinearProbe
 
@@ -63,6 +65,10 @@ _MAX_IMAGE_SIDE = 2048
 # llama.cpp enlarges small pictures differently from Google's processor (similarity about 0.98
 # for a 256-pixel picture on the RX 5500 XT). Enlarging them here first (bicubic) brings it to 0.9999.
 _MIN_IMAGE_SIDE = 768
+# llama-server caps a picture at 280 tokens on its own. Smaller budgets (the 140 default, 70 for
+# folder previews) are applied here by sizing the picture the way Google's processor does.
+# llama-server enlarges pictures under about 80 tokens, so a 70 budget lands near 80 there.
+_SERVER_IMAGE_TOKENS = 280
 
 
 def resolve_local_model_path(model_id: str) -> Path:
@@ -230,8 +236,9 @@ class EmbeddingEngine(EngineBase):
         assert self._server is not None
         mark = self._server.media_marker
         media: list[bytes] = []
+        budget = max_soft_tokens if max_soft_tokens is not None else DEFAULT_IMAGE_SOFT_TOKENS
         for src in item.images or []:
-            media.append(_image_bytes(src))
+            media.append(_image_bytes(src, budget))
         n_images = len(media)
         for src in item.audio or []:
             media.append(lr.wav_bytes(load_audio_input(src), AUDIO_SAMPLE_RATE))
@@ -278,10 +285,21 @@ class EmbeddingEngine(EngineBase):
         raise RuntimeError(PROBES_UNAVAILABLE)
 
 
-def _image_bytes(src: Union[str, Path, Image.Image, bytes]) -> bytes:
+def _image_bytes(
+    src: Union[str, Path, Image.Image, bytes], max_soft_tokens: Optional[int] = DEFAULT_IMAGE_SOFT_TOKENS,
+) -> bytes:
     im = load_image_input(src)
     try:
-        if max(im.size) > _MAX_IMAGE_SIDE:
+        if max_soft_tokens is not None and max_soft_tokens < _SERVER_IMAGE_TOKENS:
+            if max_soft_tokens not in VALID_SOFT_TOKENS:
+                raise ValueError(f"max_soft_tokens must be one of {VALID_SOFT_TOKENS}, got {max_soft_tokens}")
+            h, w = vision_image_size(im.height, im.width, max_soft_tokens)
+            if (w, h) != im.size:
+                sized = im.resize((w, h), Image.Resampling.BICUBIC)
+                if im is not src:
+                    im.close()
+                im = sized
+        elif max(im.size) > _MAX_IMAGE_SIDE:
             im.thumbnail((_MAX_IMAGE_SIDE, _MAX_IMAGE_SIDE), Image.Resampling.BICUBIC)
         elif max(im.size) < _MIN_IMAGE_SIDE:
             scale = _MIN_IMAGE_SIDE / max(im.size)

@@ -28,6 +28,7 @@ from .audio_probe import (
 )
 from .engine_common import (
     AUDIO_SAMPLE_RATE,
+    DEFAULT_IMAGE_SOFT_TOKENS,
     NATIVE_DIM,
     ModalityMode,
     MultimodalItem,
@@ -540,6 +541,8 @@ class EngineBase:
             )
             return self._run_model(encoded, dim=dim)
 
+        if max_soft_tokens is None and item.images and not item.videos:
+            max_soft_tokens = DEFAULT_IMAGE_SOFT_TOKENS
         images: Optional[list[Image.Image]] = None
         owned_images: list[Image.Image] = []
         pre_resized = False

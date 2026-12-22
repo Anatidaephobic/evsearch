@@ -82,6 +82,12 @@ DEFAULT_MODEL_ID = os.environ.get(
 NATIVE_DIM = 768
 MRL_DIMS = (128, 256, 512, 768)
 VALID_SOFT_TOKENS = (70, 140, 280, 560, 1120)
+# Vision tokens per still image when the caller doesn't ask for a budget (Google's processor
+# default is 280). On 1,000 Flickr30k photos on an RTX 2060 SUPER with llama.cpp, 140 indexed
+# about 50% faster and put the matching photo first for 925 captions instead of 930.
+DEFAULT_IMAGE_SOFT_TOKENS = 140
+_VISION_PATCH = 16
+_VISION_POOL = 3
 AUDIO_SAMPLE_RATE = 16000
 
 MODEL_ALIASES: dict[str, str] = {
@@ -642,3 +648,25 @@ def snapshot_size_bytes(snapshot: Path) -> int:
         seen.add(ident)
         total += st.st_size
     return total
+
+
+def vision_image_size(height: int, width: int, max_soft_tokens: int) -> tuple[int, int]:
+    """Size (height, width) Google's Gemma 4 image processor resizes a picture to for a token budget.
+
+    Same rule as ``get_aspect_ratio_preserving_size`` in transformers and mlx-vlm (16-pixel patches,
+    3x3 pooling): the largest aspect-preserving size within the budget, both sides a multiple of 48.
+    Kept here so the llama.cpp runtime can size pictures without torch.
+    """
+    side = _VISION_POOL * _VISION_PATCH
+    max_patches = max_soft_tokens * _VISION_POOL**2
+    factor = (max_patches * _VISION_PATCH**2 / (height * width)) ** 0.5
+    th = int(factor * height // side) * side
+    tw = int(factor * width // side) * side
+    longest = max_soft_tokens * side
+    if th == 0 and tw == 0:
+        raise ValueError(f"cannot size a {width}x{height} picture for {max_soft_tokens} tokens")
+    if th == 0:
+        th, tw = side, min(int(width // height) * side, longest)
+    elif tw == 0:
+        tw, th = side, min(int(height // width) * side, longest)
+    return th, tw
