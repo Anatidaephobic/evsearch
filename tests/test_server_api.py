@@ -144,6 +144,17 @@ def test_each_search_logs_its_timing(api, capsys):
     assert re.search(r"\] search \d+ ms · query \d+ ms( · loaded the model first)? · 200$", lines[0]), lines[0]
 
 
+def test_warm_loads_the_model_in_the_background(api):
+    client, _app, _paths, queries, _ = api
+    r = client.post("/v1/warm")
+    assert r.status_code == 202
+    for _ in range(200):
+        if queries:
+            break
+        time.sleep(0.02)
+    assert queries and queries[-1][1] == "SearchQuery"
+
+
 def test_only_local_clients_are_served(tmp_path):
     app = create_app(idle_timeout=0, db_path=tmp_path / "none.db")
     with TestClient(app, base_url=BASE) as client:

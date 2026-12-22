@@ -1050,7 +1050,7 @@ impl SettingsView {
                 match (h.loaded, h.backend.as_deref().filter(|b| !b.is_empty())) {
                     (true, Some(backend)) => format!("In memory now ({backend})"),
                     (true, None) => "In memory now".into(),
-                    (false, _) => "Not in memory. It loads on the next search.".into(),
+                    (false, _) => "Not in memory. It loads when you open search.".into(),
                 },
                 format!(
                     "Frees memory after {} without a search",
