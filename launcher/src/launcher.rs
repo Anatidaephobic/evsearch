@@ -1509,7 +1509,8 @@ pub fn shortcut_label(binding: &str) -> String {
 fn runs_when_opened(path: &Path) -> bool {
     const RUNNABLE: &[&str] = &[
         "bat", "cmd", "com", "exe", "msi", "scr", "ps1", "psm1", "vbs", "vbe", "js", "jse", "mjs", "cjs",
-        "wsf", "wsh", "hta", "jar", "py", "pyw", "sh", "bash", "zsh", "command", "lnk", "url", "app",
+        "wsf", "wsh", "hta", "jar", "py", "pyw", "sh", "bash", "zsh", "fish", "rb", "php", "lua", "command",
+        "lnk", "url", "app",
     ];
     path.extension()
         .and_then(|e| e.to_str())
