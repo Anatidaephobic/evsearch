@@ -39,7 +39,7 @@ impl ServerState {
             ServerState::NotInstalled => {
                 "The search engine isn't installed. Run the evsearch installer again.".into()
             }
-            ServerState::Stopped => "Search isn't running. Turn on starting it in Settings › Advanced.".into(),
+            ServerState::Stopped => "Search isn't running. Turn on Start search automatically in Settings › Advanced.".into(),
             ServerState::Failed(why) => format!("Search didn't start: {why}"),
         }
     }
