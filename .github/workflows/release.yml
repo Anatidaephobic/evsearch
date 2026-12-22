@@ -46,14 +46,16 @@ jobs:
         shell: bash
         working-directory: launcher
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       # The same Rust that launcher/rust-toolchain.toml pins.
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.100"
 
-      - uses: Swatinem/rust-cache@v2
+      # A release is built from scratch, so a cache written by another run can't end up in it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: github.event_name != 'push'
         with:
           workspaces: launcher
           key: release
@@ -124,7 +126,7 @@ jobs:
           cp assets/icon/evsearch-256.png ../dist/pkg/evsearch.png
           tar -C ../dist/pkg -czf "../dist/${{ matrix.asset }}" evsearch-launcher evsearch.png
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
@@ -137,8 +139,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true
@@ -148,6 +152,12 @@ jobs:
         run: |
           sha256sum evsearch-launcher-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      # A signed record that these files were built here from this tag. Check one with
+      # `gh attestation verify <file> --repo Anatidaephobic/evsearch`.
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: dist/evsearch-launcher-*
 
       - name: Create the release
         env:
