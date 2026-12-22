@@ -21,6 +21,7 @@ import json
 import os
 import platform
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -284,6 +285,8 @@ class LlamaServer:
         self.parallel = max(1, int(parallel))
         self.port = _free_port()
         self.url = f"http://127.0.0.1:{self.port}"
+        # Other programs on this computer can reach the port too, so each run gets its own key.
+        self._key = secrets.token_urlsafe(32)
         self.log_path = data_dir() / "logs" / log_name
         self._proc: Optional[subprocess.Popen[bytes]] = None
         self._log: Any = None
@@ -300,9 +303,26 @@ class LlamaServer:
             args += ["--mmproj", str(self.mmproj)]
             if not self.gpu:
                 args.append("--no-mmproj-offload")
-        self.log_path.parent.mkdir(parents=True, exist_ok=True)
-        self._log = self.log_path.open("wb")
-        t0 = time.perf_counter()
+        # The key goes in a file only this user can read, not on the command line, where other
+        # users can see it. llama-server reads it once at start, so the file goes right after.
+        fd, key_file = tempfile.mkstemp(prefix="evsearch-llama-", suffix=".key")
+        try:
+            with os.fdopen(fd, "w", encoding="ascii") as fh:
+                fh.write(self._key)
+            args += ["--api-key-file", key_file]
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            self._log = self.log_path.open("wb")
+            t0 = time.perf_counter()
+            self._start_process(args, timeout)
+        finally:
+            Path(key_file).unlink(missing_ok=True)
+        self.load_seconds = time.perf_counter() - t0
+        try:
+            self.media_marker = self._get("/props", timeout=5).get("media_marker") or self.media_marker
+        except (OSError, ValueError):
+            pass
+
+    def _start_process(self, args: list[str], timeout: float) -> None:
         self._proc = subprocess.Popen(
             args, stdin=subprocess.DEVNULL, stdout=self._log, stderr=subprocess.STDOUT,
             cwd=str(self.server.parent), **_no_window(),
@@ -324,11 +344,6 @@ class LlamaServer:
                 self.stop()
                 raise RuntimeError(f"llama-server didn't start within {timeout:.0f} s:\n{tail}")
             time.sleep(0.2)
-        self.load_seconds = time.perf_counter() - t0
-        try:
-            self.media_marker = self._get("/props", timeout=5).get("media_marker") or self.media_marker
-        except (OSError, ValueError):
-            pass
 
     def _log_tail(self, lines: int = 15) -> str:
         try:
@@ -362,12 +377,14 @@ class LlamaServer:
         return self._proc.pid if self._proc is not None else None
 
     def _get(self, path: str, *, timeout: float) -> Any:
-        with urllib.request.urlopen(self.url + path, timeout=timeout) as resp:
+        req = urllib.request.Request(self.url + path, headers={"Authorization": f"Bearer {self._key}"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read())
 
     def _post(self, path: str, body: Any, *, timeout: float = 900) -> Any:
         req = urllib.request.Request(
-            self.url + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"},
+            self.url + path, data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {self._key}"},
         )
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
