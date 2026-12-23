@@ -25,6 +25,7 @@ from .engine import (
     ModalityMode,
     MultimodalItem,
 )
+from .reranker import RerankError, Reranker, is_out_of_memory
 from .store_v2 import DEFAULT_DB_V2_PATH, StoreV2
 from .watch_v2 import InteractiveGPUGate, default_interactive_lock_path
 
@@ -40,6 +41,8 @@ DEFAULT_WATCH_STATE_DIR = Path.home() / ".local" / "share" / "evsearch" / "watch
 LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
 # Bumped when a route or response shape changes, so clients can check what they talk to.
 API_VERSION = "1"
+MAX_RERANK_DOCUMENTS = 1000
+IDLE_CHECK_SECONDS = 15.0
 
 
 class OpenAIEmbeddingRequest(BaseModel):
@@ -69,6 +72,12 @@ class MultimodalEmbeddingRequest(BaseModel):
     fps: int = Field(default=1, ge=1, le=30)
     max_frames: int = Field(default=32, ge=1, le=128)
     add_timestamps: bool = False
+
+
+class RerankRequest(BaseModel):
+    query: str
+    documents: list[str] = Field(max_length=MAX_RERANK_DOCUMENTS)
+    top_n: Optional[int] = Field(default=None, ge=1)
 
 
 class AudioProbeRequest(BaseModel):
@@ -166,6 +175,7 @@ def create_app(
     allowed_origins: Sequence[str] = (),
     watch_command_prefix: Optional[list[str]] = None,
     helper_factory: Optional[Any] = None,
+    rerank_model: Optional[str] = None,
 ) -> FastAPI:
     """Create the FastAPI app for local EmbeddingGemma 2 inference, search and Watch.
 
@@ -184,6 +194,22 @@ def create_app(
         auto_upgrade=auto_upgrade,
     )
     gate = gpu_gate if gpu_gate is not None else InteractiveGPUGate(default_interactive_lock_path())
+    # Nothing loads until the first /v1/rerank request.
+    reranker = Reranker(rerank_model, backend=BACKEND, load_lock=getattr(engine, "_lock", None))
+
+    def with_room(call: Any, *args: Any, **kwargs: Any) -> Any:
+        """Run an embedding call; if it runs out of memory while the reranker is loaded, drop that and retry."""
+        try:
+            return call(*args, **kwargs)
+        except Exception as exc:
+            if not (reranker.is_loaded and is_out_of_memory(exc)):
+                raise
+        reranker.unload()
+        return call(*args, **kwargs)
+
+    def free_models() -> None:
+        engine.unload(keep_tokenizer=True)
+        reranker.unload()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -192,7 +218,7 @@ def create_app(
         async def idle_watcher() -> None:
             while not stop_event.is_set():
                 try:
-                    await asyncio.wait_for(stop_event.wait(), timeout=15.0)
+                    await asyncio.wait_for(stop_event.wait(), timeout=IDLE_CHECK_SECONDS)
                 except asyncio.TimeoutError:
                     pass
                 if (
@@ -202,6 +228,12 @@ def create_app(
                     and (time.monotonic() - engine.last_used_at) >= idle_timeout
                 ):
                     engine.unload(keep_tokenizer=True)
+                if (
+                    idle_timeout > 0
+                    and reranker.is_loaded
+                    and (time.monotonic() - reranker.last_used_at) >= idle_timeout
+                ):
+                    reranker.unload()
 
         watcher_task = asyncio.create_task(idle_watcher()) if idle_timeout > 0 else None
         try:
@@ -215,6 +247,7 @@ def create_app(
             watch_runner.close()
             runtime_check.close()
             engine.unload()
+            reranker.unload()
 
     app = FastAPI(
         title="evsearch",
@@ -223,6 +256,7 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.engine = engine
+    app.state.reranker = reranker
     app.state.gpu_gate = gate
     app.state.db_path = Path(db_path or DEFAULT_DB_V2_PATH).expanduser().resolve()
     app.state.watch_state_dir = Path(watch_state_dir or DEFAULT_WATCH_STATE_DIR).expanduser().resolve()
@@ -303,12 +337,12 @@ def create_app(
         try:
             with gate.interactive():
                 if not (image or audio or video):
-                    return engine.embed_texts([text or ""], task="SearchQuery", dim=dim)[0]
+                    return with_room(engine.embed_texts, [text or ""], task="SearchQuery", dim=dim)[0]
                 item = MultimodalItem(
                     text=text, images=[image] if image else [], audio=[audio] if audio else [],
                     videos=[video] if video else [], task="SearchQuery" if text else None,
                 )
-                return engine.embed_items([item], dim=dim)[0]
+                return with_room(engine.embed_items, [item], dim=dim)[0]
         finally:
             if timings is not None:
                 timings["embed_ms"] = timings.get("embed_ms", 0.0) + (time.perf_counter() - started) * 1000
@@ -326,13 +360,13 @@ def create_app(
         runner=watch_runner,
         command_prefix=watch_command_prefix,
         # Free this server's weights first: the Watch child loads its own copy.
-        before_run=lambda: engine.unload(keep_tokenizer=True),
+        before_run=free_models,
         blocked=lambda: "Wait for the speed check to finish first." if runtime_check.running else None,
     ))
     app.include_router(build_runtime_router(
         check=runtime_check,
         backend=BACKEND,
-        unload=lambda: engine.unload(keep_tokenizer=True),
+        unload=free_models,
         watch_busy=watch_runner.is_running,
     ))
 
@@ -343,6 +377,7 @@ def create_app(
         stats["idle_timeout_seconds"] = idle_timeout
         stats["api_version"] = API_VERSION
         stats["db_path"] = str(app.state.db_path)
+        stats["reranker"] = {"model": reranker.model_id, "loaded": reranker.is_loaded}
         return stats
 
     @app.get("/v1/models")
@@ -395,6 +430,7 @@ def create_app(
     @app.post("/v1/unload")
     async def unload_model() -> dict[str, Any]:
         engine.unload(keep_tokenizer=True)
+        await asyncio.to_thread(reranker.unload)
         return {"status": "unloaded", **engine.memory_stats()}
 
     @app.post("/v1/embeddings")
@@ -408,6 +444,7 @@ def create_app(
             with gate.interactive():
                 if all(isinstance(x, str) for x in raw_inputs):
                     vecs = await asyncio.to_thread(
+                        with_room,
                         engine.embed_texts,
                         raw_inputs,  # type: ignore[arg-type]
                         task=req.task,
@@ -424,6 +461,7 @@ def create_app(
                         for i, raw in enumerate(raw_inputs)
                     ]
                     vecs = await asyncio.to_thread(
+                        with_room,
                         engine.embed_items,
                         items,
                         dim=req.dimensions,
@@ -472,6 +510,7 @@ def create_app(
         try:
             with gate.interactive():
                 vecs = await asyncio.to_thread(
+                    with_room,
                     engine.embed_items,
                     items,
                     dim=req.dimensions,
@@ -514,6 +553,28 @@ def create_app(
             "elapsed_ms": elapsed_ms,
         }
 
+    @app.post("/v1/rerank")
+    async def rerank(req: RerankRequest) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        if not req.query.strip():
+            raise HTTPException(status_code=400, detail="`query` must not be empty.")
+        if not req.documents:
+            raise HTTPException(status_code=400, detail="`documents` must not be empty.")
+        try:
+            with gate.interactive():
+                ranked = await asyncio.to_thread(reranker.rerank, req.query, req.documents, req.top_n)
+        except RerankError as exc:
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return {
+            "results": [{"index": index, "relevance_score": score} for index, score in ranked],
+            "model": reranker.model_id,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2),
+        }
+
     @app.post("/v1/audio/probe")
     async def audio_probe(req: AudioProbeRequest) -> dict[str, Any]:
         t0 = time.perf_counter()
@@ -523,6 +584,7 @@ def create_app(
         try:
             with gate.interactive():
                 probes = await asyncio.to_thread(
+                    with_room,
                     engine.classify_audio,
                     sources,
                     en_threshold=req.en_threshold,
@@ -550,6 +612,7 @@ def create_app(
         try:
             with gate.interactive():
                 probes = await asyncio.to_thread(
+                    with_room,
                     engine.classify_text,
                     texts,
                     en_threshold=req.en_threshold,

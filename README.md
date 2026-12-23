@@ -9,7 +9,7 @@ It runs on macOS with Apple Silicon (using MLX), and on Windows and Linux (using
 - **A search window** (the launcher): press a shortcut, punch in your search, and check the results. See [Run the search window](#run-the-search-window).
 - **Watch**: indexes the folders you choose in short runs, so your system doesn't overheat. Keeps everything up to date.
 - **The `evsearch` command**: index, search and embed from the terminal.
-- **A local server** for other apps: OpenAI-compatible embeddings and search over HTTP. See [Use it from other apps](#use-it-from-other-apps).
+- **A local server** for other apps: OpenAI-compatible embeddings, search and reranking over HTTP. See [Use it from other apps](#use-it-from-other-apps).
 
 ## Install
 
@@ -84,6 +84,37 @@ evsearch serve --port 8174
 ```
 
 Every account on the computer can reach that port, so only do this if that's fine with you. On macOS and Linux, `evsearch serve` listens on `127.0.0.1:8174`, which every account on the computer can reach too.
+
+### Rerank a shortlist
+
+The embedding model is good at finding the right passages and weaker at putting them in order. `POST /v1/rerank` reads your query next to each passage and re-sorts them, on your computer. Search in the launcher and `evsearch search` don't use it yet.
+
+It needs PyTorch on a graphics card, so Windows or Linux with the `torch` extra (run the installer again with `EVSEARCH_GPU=auto`). The Mac (MLX) doesn't have it. Download a model once:
+
+```bash
+evsearch pull --reranker          # Yuanbao-Reranker-0.6B, about 1.2 GB
+evsearch pull --reranker ettin    # smaller and faster, English only, about 0.6 GB
+```
+
+Then send the best 20 or so passages:
+
+```bash
+curl -s http://127.0.0.1:8174/v1/rerank -H "Content-Type: application/json" \
+  -d '{"query": "how do I reset my password", "documents": ["first passage", "second passage"], "top_n": 5}'
+```
+
+```json
+{"results": [{"index": 1, "relevance_score": 0.93}, {"index": 0, "relevance_score": 0.02}],
+ "model": "Yuanbao-Search/Yuanbao-Reranker-0.6B", "elapsed_ms": 61.0}
+```
+
+- `documents` takes up to 1,000 strings. `index` is the passage's position in that list. `results` come best first; leave out `top_n` to get them all.
+- Each query and passage pair is cut at 1,024 tokens.
+- Yuanbao scores run from 0 to 1. Ettin scores are open-ended numbers; only their order matters.
+- Use Ettin with `evsearch serve --rerank-model ettin` or `EVSEARCH_RERANK_MODEL=ettin`.
+- The model loads on the first request and unloads when idle or on `POST /v1/unload`.
+- If it can't run, the answer says why, and you can keep the order you had: `501` on a Mac or without PyTorch, `503` when the model isn't downloaded, there's no graphics card, or it doesn't fit in memory. A request never downloads anything, and no code from a model's repository runs.
+- On the processor it takes many seconds per request, so it only does that if you set `EVSEARCH_RERANK_DEVICE=cpu`.
 
 ## Run the search window
 

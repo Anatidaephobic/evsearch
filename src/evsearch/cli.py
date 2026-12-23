@@ -121,6 +121,22 @@ def _backend_label() -> str:
 def _cmd_pull(args: argparse.Namespace) -> int:
     from .engine import resolve_local_model_path
 
+    if args.reranker is not None:
+        from .reranker import download_rerank_model, resolve_rerank_model
+
+        t0 = time.perf_counter()
+        model_id = resolve_rerank_model(args.reranker or None)
+        print(f"Downloading / verifying {model_id} ...", file=sys.stderr)
+        path = download_rerank_model(model_id)
+        total_bytes = sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
+        print(json.dumps({
+            "model_id": model_id,
+            "local_path": str(path),
+            "size_mb": round(total_bytes / (1024 * 1024), 2),
+            "elapsed_seconds": round(time.perf_counter() - t0, 2),
+        }, indent=2))
+        return 0
+
     model_id = resolve_model_id(args.model)
     t0 = time.perf_counter()
     print(f"Downloading / verifying {model_id} ...", file=sys.stderr)
@@ -1024,7 +1040,11 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     import ipaddress
 
     import uvicorn
+    from .reranker import resolve_rerank_model
     from .server import LOOPBACK_HOSTS, create_app
+
+    if args.rerank_model:
+        resolve_rerank_model(args.rerank_model)  # A mistyped name stops here, before the server starts.
 
     windows = sys.platform == "win32"
     if args.pipe and not windows:
@@ -1051,6 +1071,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         watch_state_dir=Path(args.state_dir),
         watch_config_path=Path(args.watch_config) if args.watch_config else None,
         allowed_hosts=LOOPBACK_HOSTS if loopback else None,
+        rerank_model=args.rerank_model,
     )
     if not tcp:
         where = "a private pipe that only your account can open"
@@ -1413,6 +1434,8 @@ def build_parser() -> argparse.ArgumentParser:
     # pull
     p_pull = sub.add_parser("pull", help="Pre-download EmbeddingGemma 2 weights into local cache.")
     p_pull.add_argument("--model", default=DEFAULT_MODEL_ID, help="Model ID or alias (8bit, bf16, 6bit, ...).")
+    p_pull.add_argument("--reranker", nargs="?", const="", default=None, metavar="NAME",
+                        help="Download a rerank model instead: yuanbao (default) or ettin.")
     p_pull.set_defaults(func=_cmd_pull)
 
     # info
@@ -1581,6 +1604,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_srv.add_argument("--watch-config", default=None, metavar="PATH",
                        help="Saved Watch settings file (default: ~/.local/share/evsearch/watch_config.json, "
                             "or EVSEARCH_WATCH_CONFIG).")
+    p_srv.add_argument("--rerank-model", default=None, metavar="NAME",
+                       help="Model for /v1/rerank: yuanbao (default) or ettin; same as EVSEARCH_RERANK_MODEL.")
     p_srv.set_defaults(func=_cmd_serve)
 
     # mcp
