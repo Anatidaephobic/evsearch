@@ -4,24 +4,30 @@ Text goes to ``llama-server`` as the exact token ids Google's tokenizer makes, s
 sees the same input as the PyTorch backend. Images go as image files, and audio as
 16 kHz mono WAV after evsearch's own decoding and resampling.
 
-Not available here: the spoken- and written-language probes, which read the model's
-inner layers that ``llama-server`` doesn't expose, and video input. Both need the
-PyTorch or MLX backend.
+The spoken- and written-language probes read the model's inner layers, which
+``llama-server`` doesn't return, so :mod:`evsearch.llama_probes` computes just those
+layers from the same GGUF files.
+
+Not available here: video input, which needs the PyTorch or MLX backend.
 """
 
 from __future__ import annotations
 
+import functools
 import io
+import logging
 import os
+import threading
 import time
 from pathlib import Path
-from typing import Any, Optional, Sequence, Union
+from typing import Any, Callable, Optional, Sequence, Union
 
 import numpy as np
 from PIL import Image
 
+from . import llama_probes
 from . import llama_runtime as lr
-from .audio_probe import AudioLinearProbe
+from .audio_probe import SILENCE_RMS_THRESHOLD, AudioLinearProbe, waveform_rms
 from .engine_base import EngineBase
 from .engine_common import (  # noqa: F401  (re-exported for callers and tests)
     AUDIO_SAMPLE_RATE,
@@ -54,11 +60,17 @@ from .engine_common import (  # noqa: F401  (re-exported for callers and tests)
     truncate_and_normalize,
     vision_image_size,
 )
-from .text_probe import TextLinearProbe
-
-PROBES_UNAVAILABLE = (
-    "Language detection needs the PyTorch or MLX runtime; evsearch is using llama.cpp on this computer."
+from .text_probe import (
+    TextLinearProbe,
+    apply_social_wrapper_mask,
+    build_body_token_mask,
+    is_empty_text,
+    pool_text_windows,
+    prefix_token_count,
+    split_task_prefix,
 )
+
+_log = logging.getLogger(__name__)
 VIDEO_UNAVAILABLE = "Video needs the PyTorch or MLX runtime; evsearch is using llama.cpp on this computer."
 # llama.cpp scales images itself; this only keeps huge photos from being sent whole.
 _MAX_IMAGE_SIDE = 2048
@@ -122,6 +134,9 @@ class EmbeddingEngine(EngineBase):
         kwargs.pop("dtype", None)
         self._server: Optional[lr.LlamaServer] = None
         self._settings: dict[str, Any] = {}
+        self._gguf: dict[str, Path] = {}
+        self._text_tap: Optional[llama_probes.TextTap] = None
+        self._audio_tower: Optional[llama_probes.AudioTower] = None
         super().__init__(*args, **kwargs)
 
     # --- lifecycle ------------------------------------------------------------------
@@ -146,9 +161,7 @@ class EmbeddingEngine(EngineBase):
             if not force_reload and _mode_satisfies(self._active_mode, mode):
                 self._last_used_at = time.monotonic()
                 return
-            if mode == "text_probe_only":
-                raise RuntimeError(PROBES_UNAVAILABLE)
-            needs_media = mode not in ("text",)
+            needs_media = mode not in ("text", "text_probe_only")
             if self._server is not None:
                 self.unload(keep_tokenizer=True)
             t0 = time.perf_counter()
@@ -168,6 +181,7 @@ class EmbeddingEngine(EngineBase):
             )
             srv.start()
             self._server = srv
+            self._gguf = {"model": model} if mmproj is None else {"model": model, "mmproj": mmproj}
             self._model = srv
             self._active_mode = "all" if needs_media else "text"
             self._load_seconds = time.perf_counter() - t0
@@ -180,6 +194,9 @@ class EmbeddingEngine(EngineBase):
             self._server = None
             self._model = None
             self._active_mode = None
+            self._gguf = {}
+            self._text_tap = None
+            self._audio_tower = None
             if not keep_tokenizer:
                 self._tokenizer = None
                 self._model_path = None
@@ -210,12 +227,114 @@ class EmbeddingEngine(EngineBase):
         ids = np.asarray(model_inputs["input_ids"])
         mask = model_inputs.get("attention_mask")
         mask = np.ones_like(ids) if mask is None else np.asarray(mask)
+        seqs = [row[m.astype(bool)].tolist() for row, m in zip(ids, mask)]
+        server = self._server
+        probe = None
+        if self._text_probe_capture_buffer is not None:
+            probe = functools.partial(self._capture_text_probes, model_inputs, ids, mask)
+        arr = _alongside(probe, lambda: server.embed_token_ids(seqs))
         if hasattr(model_inputs, "clear"):
             model_inputs.clear()
-        seqs = [row[m.astype(bool)].tolist() for row, m in zip(ids, mask)]
-        arr = self._server.embed_token_ids(seqs)
         self._last_used_at = time.monotonic()
         return truncate_and_normalize(arr, dim=dim)
+
+    # --- probes ----------------------------------------------------------------------
+
+    def _text_windows(
+        self, lid_probe: TextLinearProbe, role_probe: Optional[TextLinearProbe],
+        ids: np.ndarray, attention: np.ndarray, body: np.ndarray,
+    ) -> tuple[Optional[np.ndarray], Optional[np.ndarray], int]:
+        """Language and role posteriors for one row of a token batch."""
+        keep = attention.astype(bool)
+        body = body[keep]
+        if not body.any():
+            return None, None, 0
+        if self._text_tap is None:
+            self._text_tap = llama_probes.TextTap(llama_probes.Gguf(self._gguf["model"]), lid_probe.tap_layer)
+        hidden = self._text_tap(ids[keep])
+        feats = pool_text_windows(
+            hidden[body],
+            window_tokens=lid_probe.window_tokens,
+            hop_tokens=lid_probe.hop_tokens,
+            single_window_max=lid_probe.single_window_max,
+        )
+        role = None
+        if (
+            role_probe is not None
+            and role_probe.tap_layer == lid_probe.tap_layer
+            and role_probe.input_dim == lid_probe.input_dim
+        ):
+            role = role_probe.window_probabilities_from_features(feats)
+        return lid_probe.window_probabilities_from_features(feats), role, int(body.sum())
+
+    def _capture_text_probes(self, model_inputs: dict[str, Any], ids: np.ndarray, mask: np.ndarray) -> None:
+        """What the PyTorch backend's layer-2 hook does, for the text about to be embedded."""
+        buf = self._text_probe_capture_buffer
+        assert buf is not None
+        strings = self._pending_text_strings
+        if strings and all(s.startswith(TASK_PROMPTS["SearchQuery"]) for s in strings):
+            return  # nothing reads a search query's tags, and they would slow the search down
+        lid_probe = self._maybe_get_text_lid_probe()
+        if lid_probe is None:
+            return
+        role_probe = self._maybe_get_text_role_probe()
+        found = []
+        try:
+            bodies = self._compute_text_body_masks(model_inputs)
+            empty = self._pending_text_empty_flags or [False] * len(ids)
+            for i in range(len(ids)):
+                lp, rp, count = (
+                    (None, None, 0) if empty[i]
+                    else self._text_windows(lid_probe, role_probe, ids[i], mask[i], bodies[i])
+                )
+                found.append((lid_probe, role_probe, lp, rp, count))
+        except Exception:  # tags are extra: a probe problem must not stop indexing or search
+            _log.warning("Couldn't run the text probe; this text gets no language tags", exc_info=True)
+            return
+        buf.extend(found)
+
+    def _audio_windows(self, probe: AudioLinearProbe, waveform: np.ndarray) -> tuple[Optional[np.ndarray], int]:
+        if self._audio_tower is None:
+            self._audio_tower = llama_probes.AudioTower(llama_probes.Gguf(self._gguf["mmproj"]))
+        frames = self._audio_tower(*llama_probes.audio_features(waveform))
+        n = len(frames)
+        return (probe.window_probabilities(frames) if n else None), n
+
+    def _capture_audio_probes(self, waveforms: Sequence[np.ndarray]) -> None:
+        buf = self._probe_capture_buffer
+        if buf is None or not waveforms:
+            return
+        probe = self._maybe_get_audio_probe()
+        if probe is None:
+            return
+        found = []
+        try:
+            for wav in waveforms:
+                if waveform_rms(wav) <= SILENCE_RMS_THRESHOLD:
+                    found.append((probe, None, 0))
+                else:
+                    found.append((probe, *self._audio_windows(probe, wav)))
+        except Exception:
+            _log.warning("Couldn't run the audio probe; this sound gets no tags", exc_info=True)
+            return
+        buf.extend(found)
+
+    def _capture_item_text_probe(self, item: MultimodalItem) -> None:
+        """Tags for the words that go with a picture or sound, read without the media itself."""
+        if self._text_probe_capture_buffer is None:
+            return
+        text = format_text_with_task(item.text or "", task=item.task, title=item.title)
+        for token in ("<|image|>", "<|audio|>"):
+            text = text.replace(token, "")
+        text = text.rstrip()
+        if is_empty_text(split_task_prefix(text)[1]):
+            return
+        encoded, offsets = self._encode_text_batch([text], max_length=8192, need_offsets=self.mask_social_wrappers)
+        self._pending_text_strings, self._pending_text_offsets = [text], offsets
+        try:
+            self._capture_text_probes(encoded, encoded["input_ids"], encoded["attention_mask"])
+        finally:
+            self._pending_text_strings = self._pending_text_offsets = None
 
     def _embed_single_multimodal(
         self,
@@ -240,8 +359,8 @@ class EmbeddingEngine(EngineBase):
         for src in item.images or []:
             media.append(_image_bytes(src, budget))
         n_images = len(media)
-        for src in item.audio or []:
-            media.append(lr.wav_bytes(load_audio_input(src), AUDIO_SAMPLE_RATE))
+        waveforms = [load_audio_input(src) for src in item.audio or []]
+        media.extend(lr.wav_bytes(wav, AUDIO_SAMPLE_RATE) for wav in waveforms)
         n_audio = len(media) - n_images
 
         if item.text:
@@ -255,7 +374,14 @@ class EmbeddingEngine(EngineBase):
         else:
             markers = " ".join([mark] * len(media))
             prompt = format_text_with_task(markers, task=item.task, title=item.title) if (item.task or item.title) else markers
-        arr = self._server.embed_media(prompt, media)
+        server = self._server
+
+        def tags() -> None:
+            self._capture_audio_probes(waveforms)
+            if item.text and not is_empty_text(item.text):
+                self._capture_item_text_probe(item)
+
+        arr = _alongside(tags, lambda: server.embed_media(prompt, media))
         self._last_used_at = time.monotonic()
         return truncate_and_normalize(arr, dim=dim)
 
@@ -271,7 +397,7 @@ class EmbeddingEngine(EngineBase):
     def _audio_probe_batch_posteriors(
         self, probe: AudioLinearProbe, batch_wavs: list[np.ndarray],
     ) -> list[tuple[Optional[np.ndarray], int]]:
-        raise RuntimeError(PROBES_UNAVAILABLE)
+        return [self._audio_windows(probe, wav) for wav in batch_wavs]
 
     def _text_probe_batch_posteriors(
         self,
@@ -282,7 +408,38 @@ class EmbeddingEngine(EngineBase):
         max_length: int = 1024,
         mask_social_wrappers: bool = False,
     ) -> list[tuple[Optional[np.ndarray], Optional[np.ndarray], int]]:
-        raise RuntimeError(PROBES_UNAVAILABLE)
+        encoded, offsets = self._encode_text_batch(batch_texts, max_length=max_length, need_offsets=mask_social_wrappers)
+        ids = np.asarray(encoded["input_ids"])
+        attention = np.asarray(encoded["attention_mask"])
+        bodies = build_body_token_mask(
+            ids,
+            attention,
+            bos_id=getattr(self._tokenizer, "bos_token_id", None),
+            eos_id=getattr(self._tokenizer, "eos_token_id", None),
+            pad_id=getattr(self._tokenizer, "pad_token_id", None),
+            prefix_lens=[prefix_token_count(self._tokenizer, split_task_prefix(t)[0]) for t in batch_texts],
+        )
+        if mask_social_wrappers and offsets is not None:
+            bodies = apply_social_wrapper_mask(bodies, batch_texts, offsets)
+        return [
+            self._text_windows(lid_probe, role_probe, ids[i], attention[i], bodies[i])
+            for i in range(len(batch_texts))
+        ]
+
+
+def _alongside(probe: Optional[Callable[[], None]], embed: Callable[[], np.ndarray]) -> np.ndarray:
+    """Run a probe on the CPU while llama-server embeds, so tags add as little time as possible.
+
+    The probe handles its own errors.
+    """
+    if probe is None:
+        return embed()
+    worker = threading.Thread(target=probe, name="evsearch-probe")
+    worker.start()
+    try:
+        return embed()
+    finally:
+        worker.join()
 
 
 def _image_bytes(
