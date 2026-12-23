@@ -5,8 +5,9 @@ sees the same input as the PyTorch backend. Images go as image files, and audio 
 16 kHz mono WAV after evsearch's own decoding and resampling.
 
 The spoken- and written-language probes read the model's inner layers, which
-``llama-server`` doesn't return, so :mod:`evsearch.llama_probes` computes just those
-layers from the same GGUF files.
+``llama-server`` doesn't return, so evsearch computes just those layers from the same GGUF
+files: on the GPU with llama.cpp's own libraries (:mod:`evsearch.llama_ggml`), else in NumPy
+(:mod:`evsearch.llama_probes`).
 
 Not available here: video input, which needs the PyTorch or MLX backend.
 """
@@ -25,7 +26,7 @@ from typing import Any, Callable, Optional, Sequence, Union
 import numpy as np
 from PIL import Image
 
-from . import llama_probes
+from . import llama_ggml, llama_probes
 from . import llama_runtime as lr
 from .audio_probe import SILENCE_RMS_THRESHOLD, AudioLinearProbe, waveform_rms
 from .engine_base import EngineBase
@@ -137,6 +138,7 @@ class EmbeddingEngine(EngineBase):
         self._gguf: dict[str, Path] = {}
         self._text_tap: Optional[llama_probes.TextTap] = None
         self._audio_tower: Optional[llama_probes.AudioTower] = None
+        self._probe_device: Optional[llama_ggml.Device] = None
         super().__init__(*args, **kwargs)
 
     # --- lifecycle ------------------------------------------------------------------
@@ -195,8 +197,7 @@ class EmbeddingEngine(EngineBase):
             self._model = None
             self._active_mode = None
             self._gguf = {}
-            self._text_tap = None
-            self._audio_tower = None
+            self._close_probes()
             if not keep_tokenizer:
                 self._tokenizer = None
                 self._model_path = None
@@ -240,6 +241,29 @@ class EmbeddingEngine(EngineBase):
 
     # --- probes ----------------------------------------------------------------------
 
+    def _make_probe(self, on_gpu: type, on_cpu: type, path: Path, *args: Any) -> Any:
+        """The probe layers from ``path``, on the GPU when llama.cpp is using one."""
+        gguf = llama_probes.Gguf(path)
+        if self._probe_device is None and self._settings.get("gpu"):
+            server = lr.find_server(self._settings["flavor"])
+            if server is not None:
+                self._probe_device = llama_ggml.open_device(server.parent)
+        if self._probe_device is None:
+            return on_cpu(gguf, *args)
+        return llama_ggml.OnGpu(self._probe_device, on_gpu, on_cpu, gguf, *args)
+
+    def _close_probes(self) -> None:
+        """Free the probe layers, and the GPU memory they hold."""
+        for probe in (self._text_tap, self._audio_tower):
+            close = getattr(probe, "close", None)
+            if close is not None:
+                close()
+        self._text_tap = None
+        self._audio_tower = None
+        if self._probe_device is not None:
+            self._probe_device.release()
+            self._probe_device = None
+
     def _text_windows(
         self, lid_probe: TextLinearProbe, role_probe: Optional[TextLinearProbe],
         ids: np.ndarray, attention: np.ndarray, body: np.ndarray,
@@ -250,7 +274,8 @@ class EmbeddingEngine(EngineBase):
         if not body.any():
             return None, None, 0
         if self._text_tap is None:
-            self._text_tap = llama_probes.TextTap(llama_probes.Gguf(self._gguf["model"]), lid_probe.tap_layer)
+            self._text_tap = self._make_probe(
+                llama_ggml.TextTap, llama_probes.TextTap, self._gguf["model"], lid_probe.tap_layer)
         hidden = self._text_tap(ids[keep])
         feats = pool_text_windows(
             hidden[body],
@@ -295,7 +320,8 @@ class EmbeddingEngine(EngineBase):
 
     def _audio_windows(self, probe: AudioLinearProbe, waveform: np.ndarray) -> tuple[Optional[np.ndarray], int]:
         if self._audio_tower is None:
-            self._audio_tower = llama_probes.AudioTower(llama_probes.Gguf(self._gguf["mmproj"]))
+            self._audio_tower = self._make_probe(
+                llama_ggml.AudioTower, llama_probes.AudioTower, self._gguf["mmproj"])
         frames = self._audio_tower(*llama_probes.audio_features(waveform))
         n = len(frames)
         return (probe.window_probabilities(frames) if n else None), n

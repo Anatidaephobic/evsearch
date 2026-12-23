@@ -3,7 +3,8 @@
 The language, speech and music probes read the output of text layer 2 and of the audio
 tower, and ``llama-server`` returns neither. This module runs just those parts again in
 NumPy, from the GGUF files llama.cpp already uses: nothing extra to download and no
-PyTorch. It follows the PyTorch model (``transformers`` EmbeddingGemma 2).
+PyTorch. It follows the PyTorch model (``transformers`` EmbeddingGemma 2). With a GPU,
+:mod:`evsearch.llama_ggml` runs the same steps there; this is its reference and fallback.
 
 Cost, on the CPU: the three text layers are small (a few tens of MB of weights, kept in
 memory once used). The audio tower is not: its weights are turned into floats one at a
@@ -117,6 +118,13 @@ class Gguf:
 
     def row_range(self, name: str, first: int, last: int) -> np.ndarray:
         return self.rows(name, np.arange(first, last))
+
+    def raw(self, name: str) -> tuple[int, tuple[int, ...], np.ndarray]:
+        """A tensor as stored: its type, shape and bytes."""
+        shape, kind, offset = self._tensors[name]
+        count = int(np.prod(shape))
+        size = count // 32 * _Q8_BLOCK.itemsize if kind == _Q8_0 else count * (4 if kind == _F32 else 2)
+        return kind, shape, np.frombuffer(self._map, np.uint8, size, offset)
 
 
 def _rms(x: np.ndarray, weight: Optional[np.ndarray] = None) -> np.ndarray:
@@ -235,6 +243,15 @@ class TextTap:
 _CHUNK, _PAST, _SOFTCAP = 12, 12, 50.0
 
 
+def relative_table(width: int) -> np.ndarray:
+    """Sines and cosines of the relative distances 12..0, for a ``width``-wide audio model."""
+    count = width // 2
+    step = np.log(10000.0) / max(count - 1, 1)
+    inv = np.exp(np.arange(count, dtype=np.float32) * np.float32(-step))
+    angle = np.arange(_PAST, -1, -1, dtype=np.float32)[:, None] * inv
+    return np.concatenate([np.sin(angle), np.cos(angle)], axis=-1)
+
+
 class AudioTower:
     """EmbeddingGemma 2's audio tower: log-mel frames to 1536-wide frames at 25 Hz.
 
@@ -318,12 +335,7 @@ class AudioTower:
         scores = q @ k.transpose(0, 1, 3, 2)  # (heads, blocks, chunk, span)
 
         # Relative positions, as sines and cosines of the distance 12..0.
-        width = x.shape[1]
-        count = width // 2
-        step = np.log(10000.0) / max(count - 1, 1)
-        inv = np.exp(np.arange(count, dtype=np.float32) * np.float32(-step))
-        angle = np.arange(_PAST, -1, -1, dtype=np.float32)[:, None] * inv
-        table = np.concatenate([np.sin(angle), np.cos(angle)], axis=-1)
+        table = relative_table(x.shape[1])
         rel = (table @ self.gguf.get(f"{blk}.attn_k_rel.weight").T).reshape(_PAST + 1, heads, head)
         flat = q.reshape(heads, blocks * _CHUNK, head) @ rel.transpose(1, 2, 0)  # (heads, frames, 13)
         flat = flat.reshape(heads, blocks, _CHUNK, _PAST + 1)
