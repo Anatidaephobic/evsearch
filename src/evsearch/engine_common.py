@@ -601,6 +601,8 @@ MODEL_REVISIONS: dict[str, str] = {
     "ggml-org/embeddinggemma-2-GGUF": "6ea3e3a309d12a4779cfda98b8c19800d2d5da71",
     "google/embeddinggemma-2": "f9972ac22e696a105c482202646979e33e4b5a1e",
     "mlx-community/embeddinggemma-2-8bit": "7505ef2f8ddef45efef6d060865f27989b3c9cec",
+    "Yuanbao-Search/Yuanbao-Reranker-0.6B": "67ca28e610fd09986bd572cdf70b880e412a0be3",
+    "cross-encoder/ettin-reranker-150m-v1": "025501c4e0f9bbeb4c5b198318e0089ff061cc14",
 }
 
 

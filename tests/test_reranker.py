@@ -101,6 +101,17 @@ def test_model_names(tmp_path):
         resolve_rerank_model("someone/else")
 
 
+def test_pull_takes_the_tested_commit_and_only_the_files_it_needs(monkeypatch, tmp_path):
+    import huggingface_hub
+
+    asked = {}
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda model_id, **k: asked.update(k) or str(tmp_path))
+    for name in ("yuanbao", "ettin"):
+        reranker_mod.download_rerank_model(name)
+        assert asked["revision"] == engine_common.MODEL_REVISIONS[resolve_rerank_model(name)]
+        assert not any("onnx" in p or p.endswith((".py", ".bin")) for p in asked["allow_patterns"])
+
+
 def test_qwen_scores_match_the_model_card_code(cpu, qwen_dir):
     documents = DOCS + ["red sky " * 900]  # Over the 1024-token cut.
     scores = Reranker(str(qwen_dir), backend="torch").score(QUERY, documents)
