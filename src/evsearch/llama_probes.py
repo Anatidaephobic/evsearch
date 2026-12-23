@@ -6,9 +6,9 @@ NumPy, from the GGUF files llama.cpp already uses: nothing extra to download and
 PyTorch. It follows the PyTorch model (``transformers`` EmbeddingGemma 2). With a GPU,
 :mod:`evsearch.llama_ggml` runs the same steps there; this is its reference and fallback.
 
-Cost, on the CPU: the three text layers are small (a few tens of MB of weights, kept in
-memory once used). The audio tower is not: its weights are turned into floats one at a
-time on every run instead of being kept (about 1 GB), so audio takes noticeably longer to
+Cost when this runs (no GPU): the three text layers are small (a few tens of MB of weights,
+kept in memory once used). The audio tower is not: its weights are turned into floats one at
+a time on every run instead of being kept (about 1 GB), so audio takes noticeably longer to
 index than the embedding alone.
 """
 

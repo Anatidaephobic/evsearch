@@ -27,8 +27,7 @@ from .llama_probes import _CHUNK, _EPS, _PAST, _SOFTCAP, Gguf
 
 logger = logging.getLogger(__name__)
 
-_F32, _F16, _Q8_0, _I32 = 0, 1, 8, 26
-_MATRIX_TYPE = _Q8_0
+_F32, _Q8_0, _I32 = 0, 8, 26
 _CPU, _GPU, _IGPU = 0, 1, 2
 _NODES = 16384
 
@@ -259,16 +258,9 @@ def _floats(array: np.ndarray) -> tuple[int, tuple[int, ...], np.ndarray]:
 
 
 def _matrix(gguf: Gguf, name: str) -> tuple[int, tuple[int, ...], np.ndarray]:
-    """A matrix weight for ``mul_mat``, stored as ``_MATRIX_TYPE``."""
-    if _MATRIX_TYPE == _Q8_0:
-        kind, shape, data = gguf.raw(name)
-        if kind == _Q8_0:
-            return kind, shape, data
-    array = gguf.get(name)
-    if _MATRIX_TYPE == _F16:
-        array = np.ascontiguousarray(array, dtype=np.float16)
-        return _F16, array.shape, array
-    return _floats(array)
+    """A weight as stored if it is 8-bit (ggml multiplies by it directly), else as floats."""
+    kind, shape, data = gguf.raw(name)
+    return (kind, shape, data) if kind == _Q8_0 else _floats(gguf.get(name))
 
 
 # --- text ------------------------------------------------------------------------------------------
