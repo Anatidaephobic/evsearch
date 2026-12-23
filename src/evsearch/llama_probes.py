@@ -141,7 +141,8 @@ def _gelu_tanh(x: np.ndarray) -> np.ndarray:
 
 
 def _sigmoid(x: np.ndarray) -> np.ndarray:
-    return 1.0 / (1.0 + np.exp(-x))
+    with np.errstate(over="ignore"):  # a very negative value overflows exp() and correctly gives 0
+        return 1.0 / (1.0 + np.exp(-x))
 
 
 # --- text ------------------------------------------------------------------------------------------
