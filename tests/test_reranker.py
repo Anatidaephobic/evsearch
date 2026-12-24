@@ -235,13 +235,15 @@ def test_no_code_from_a_model_folder_runs(cpu, tmp_path):
 # --- the server route -------------------------------------------------------------
 
 
-def _app(monkeypatch, tmp_path, backend="torch", **kwargs):
-    monkeypatch.setattr(engine_common, "BACKEND", backend)
-    return server.create_app(db_path=tmp_path / "index.db", watch_state_dir=tmp_path / "state", **kwargs)
+def _app(tmp_path, backend="torch", **kwargs):
+    app = server.create_app(db_path=tmp_path / "index.db", watch_state_dir=tmp_path / "state", **kwargs)
+    # Only the reranker's idea of the backend: the embedding engine stays this computer's own.
+    app.state.reranker.backend = backend
+    return app
 
 
 def test_route_returns_results_best_first(cpu, monkeypatch, tmp_path, qwen_dir):
-    app = _app(monkeypatch, tmp_path, rerank_model=str(qwen_dir))
+    app = _app(tmp_path, rerank_model=str(qwen_dir))
     with TestClient(app, base_url=BASE) as client:
         assert client.get("/health").json()["reranker"] == {"model": str(qwen_dir), "loaded": False}
         body = client.post("/v1/rerank", json={"query": QUERY, "documents": DOCS, "top_n": 3}).json()
@@ -260,7 +262,7 @@ def test_route_returns_results_best_first(cpu, monkeypatch, tmp_path, qwen_dir):
 
 def test_route_unloads_the_reranker_when_idle(cpu, monkeypatch, tmp_path, qwen_dir):
     monkeypatch.setattr(server, "IDLE_CHECK_SECONDS", 0.05)
-    app = _app(monkeypatch, tmp_path, rerank_model=str(qwen_dir), idle_timeout=1)
+    app = _app(tmp_path, rerank_model=str(qwen_dir), idle_timeout=1)
     with TestClient(app, base_url=BASE) as client:
         assert client.post("/v1/rerank", json={"query": QUERY, "documents": DOCS}).status_code == 200
         deadline = time.monotonic() + 10
@@ -277,20 +279,20 @@ def test_route_unloads_the_reranker_when_idle(cpu, monkeypatch, tmp_path, qwen_d
     ({"query": "q", "documents": ["a"] * 1001}, 422),
     ({"documents": ["a"]}, 422),
 ])
-def test_route_rejects_bad_requests(monkeypatch, tmp_path, payload, status):
-    with TestClient(_app(monkeypatch, tmp_path), base_url=BASE) as client:
+def test_route_rejects_bad_requests(tmp_path, payload, status):
+    with TestClient(_app(tmp_path), base_url=BASE) as client:
         assert client.post("/v1/rerank", json=payload).status_code == status
 
 
 def test_route_reports_an_unsupported_backend_and_a_missing_model(monkeypatch, tmp_path):
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "empty"))
     payload = {"query": QUERY, "documents": DOCS}
-    with TestClient(_app(monkeypatch, tmp_path, backend="mlx"), base_url=BASE) as client:
+    with TestClient(_app(tmp_path, backend="mlx"), base_url=BASE) as client:
         response = client.post("/v1/rerank", json=payload)
         assert response.status_code == 501 and "MLX" in response.json()["detail"]
     if importlib.util.find_spec("torch") is not None:
         monkeypatch.setenv("EVSEARCH_RERANK_DEVICE", "cpu")
-        with TestClient(_app(monkeypatch, tmp_path), base_url=BASE) as client:
+        with TestClient(_app(tmp_path), base_url=BASE) as client:
             response = client.post("/v1/rerank", json=payload)
             assert response.status_code == 503 and "pull --reranker" in response.json()["detail"]
 
@@ -298,7 +300,7 @@ def test_route_reports_an_unsupported_backend_and_a_missing_model(monkeypatch, t
 def test_embeddings_take_the_memory_back_from_the_reranker(cpu, monkeypatch, tmp_path, qwen_dir):
     import numpy as np
 
-    app = _app(monkeypatch, tmp_path, rerank_model=str(qwen_dir))
+    app = _app(tmp_path, rerank_model=str(qwen_dir))
     calls = []
 
     def embed_texts(texts, **_kwargs):
