@@ -1,4 +1,4 @@
-# Temporary: compares the llama.cpp reranker's scores with PyTorch's on real weights. Removed after.
+# Temporary: llama.cpp reranking on real weights. Removed after.
 name: tmp llama.cpp rerank check
 
 on:
@@ -13,13 +13,23 @@ env:
   UV_PYTHON: "3.13"
 
 jobs:
-  check:
+  linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
       - run: |
           uv venv
           uv pip install --torch-backend=cpu -e ".[torch]"
-      - run: uv run --no-sync python tmpcheck/probe.py
+      - run: uv run --no-sync python tmpcheck/e2e.py
+      - run: uv run --no-sync python tmpcheck/compare.py
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+      - run: uv sync --locked
+      - run: uv run --no-sync python tmpcheck/compare.py --quick
+      - run: uv run --no-sync python tmpcheck/e2e.py
