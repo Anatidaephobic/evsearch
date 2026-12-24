@@ -65,6 +65,9 @@ pub fn bind_keys(cx: &mut App) {
 
 /// How long to wait after the last key before searching.
 const DEBOUNCE: Duration = Duration::from_millis(150);
+/// How long the first order is on screen before asking for the reranked one, so that a pause
+/// between two words doesn't start the graphics card.
+const RERANK_DELAY: Duration = Duration::from_millis(300);
 /// After this long, say that the model is loading.
 const SLOW: Duration = Duration::from_millis(900);
 const LIST_THUMB: u32 = 96;
@@ -261,6 +264,7 @@ impl Launcher {
         }
         let settings = Settings::get(cx).clone();
         let client = AppState::client(cx);
+        let rerank_client = client.clone();
         let text = self.input.read(cx).text().trim().to_string();
         let filter = self.filter;
         let by = self.by.clone();
@@ -281,6 +285,7 @@ impl Launcher {
                 top_k,
                 group_by_file: true,
                 with_thumbnail_only: filter.shows_grid(),
+                rerank: false,
             };
             let all = match &by {
                 QueryBy::Similar { path, chunk_index, .. } => client.similar(&SimilarRequest {
@@ -298,7 +303,13 @@ impl Launcher {
             } else {
                 Some(client.search(&request(filter))?)
             };
-            Ok::<_, ApiError>((all, shown))
+            // The request that would put the list on screen in a better order, if there is one.
+            let (first, asked) = match &shown {
+                Some(shown) => (shown, filter),
+                None => (&all, Filter::All),
+            };
+            let again = first.rerank_available.then(|| SearchRequest { rerank: true, ..request(asked) });
+            Ok::<_, ApiError>((all, shown, again))
         });
 
         self.search_task = Some(cx.spawn(async move |this, cx| {
@@ -320,12 +331,13 @@ impl Launcher {
             };
             let result = work.await;
             drop(slow_note);
-            let _ = this.update(cx, |this, cx| {
+            let again = this.update(cx, |this, cx| {
                 if this.search_seq != seq {
-                    return;
+                    return None;
                 }
+                let mut next = None;
                 match result {
-                    Ok((all, shown)) => {
+                    Ok((all, shown, again)) => {
                         this.all_hits = all.hits.clone();
                         let hits = match shown {
                             Some(shown) => shown.hits,
@@ -333,6 +345,7 @@ impl Launcher {
                         };
                         this.set_hits(hits, cx);
                         this.status = Status::Done;
+                        next = again;
                     }
                     Err(err) => {
                         this.status = Status::Failed(friendly_error(&err));
@@ -342,8 +355,40 @@ impl Launcher {
                     }
                 }
                 cx.notify();
+                next
+            });
+            let Ok(Some(again)) = again else { return };
+
+            // Second pass: the same search, reranked. The first order stays if anything goes wrong,
+            // or if the list is already in use.
+            cx.background_executor().timer(RERANK_DELAY).await;
+            let wanted = this.update(cx, |this, _| this.search_seq == seq && this.untouched());
+            if !matches!(wanted, Ok(true)) {
+                return;
+            }
+            let response = cx.background_executor().spawn(async move { rerank_client.search(&again) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(response) = response
+                    && this.search_seq == seq
+                    && this.untouched()
+                {
+                    if filter == Filter::All {
+                        this.all_hits = response.hits.clone();
+                    }
+                    this.set_hits(response.hits, cx);
+                    cx.notify();
+                }
             });
         }));
+    }
+
+    /// Whether the list is still as it arrived, so that re-sorting it moves nothing the user is
+    /// looking at.
+    fn untouched(&self) -> bool {
+        self.selected == self.first_selectable()
+            && !self.show_weak
+            && !self.show_actions
+            && self.scroll.offset().y > px(-8.) // Scrolled down is negative.
     }
 
     fn set_hits(&mut self, hits: Vec<Hit>, cx: &mut Context<Self>) {
@@ -898,6 +943,7 @@ impl Launcher {
         let top_score = self.hits.iter().filter(|h| !h.weak).map(|h| h.score).fold(0.0_f64, f64::max).max(
             self.hits.iter().map(|h| h.score).fold(0.0_f64, f64::max),
         );
+        let scores = results::bar_scores(&self.hits);
         let home = results::home_dir();
         let rows: Vec<AnyElement> = self
             .rows
@@ -915,7 +961,10 @@ impl Launcher {
                     .text_color(theme.faint)
                     .child(label.to_uppercase())
                     .into_any_element(),
-                Row::Hit(i) => self.render_row(theme, ix, &self.hits[*i], top_score, &home, cx).into_any_element(),
+                Row::Hit(i) => {
+                    let bar = results::bar_fraction(scores[*i], top_score);
+                    self.render_row(theme, ix, &self.hits[*i], bar, &home, cx).into_any_element()
+                }
                 Row::WeakToggle { count, shown } => self.render_weak_toggle(theme, ix, *count, *shown, cx).into_any_element(),
             })
             .collect();
@@ -952,11 +1001,10 @@ impl Launcher {
         div().p(px(18.)).text_color(theme.muted).text_size(px(13.)).line_height(px(19.)).child(message.to_string())
     }
 
-    fn render_row(&self, theme: &Theme, ix: usize, hit: &Hit, top_score: f64, home: &str, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_row(&self, theme: &Theme, ix: usize, hit: &Hit, fraction: f32, home: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = ix == self.selected;
         let location = results::location(hit);
         let subtitle = results::shorten_path(&hit.folder, home);
-        let fraction = results::bar_fraction(hit.score, top_score);
         let bar_color = if hit.weak { theme.yellow } else { theme.accent };
         div()
             .id(("row", ix))

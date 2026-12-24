@@ -65,6 +65,15 @@ def _no_real_priority_or_keep_awake(monkeypatch):
     monkeypatch.setattr(catch_up, "keep_awake", fake_keep_awake)
     return calls
 
+@pytest.fixture(autouse=True)
+def _search_reranking_off(monkeypatch, tmp_path_factory):
+    """Search tests never load a real reranker, even where one is downloaded, and never touch your own switch."""
+    from evsearch import search_rerank
+
+    switch = tmp_path_factory.mktemp("rerank") / "rerank.json"
+    switch.write_text('{"enabled": false}', encoding="utf-8")
+    monkeypatch.setattr(search_rerank, "settings_path", lambda: switch)
+
 
 _ERROR_PRIVILEGE_NOT_HELD = 1314
 

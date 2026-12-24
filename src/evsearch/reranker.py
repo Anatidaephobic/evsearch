@@ -150,9 +150,21 @@ class Reranker:
     def last_used_at(self) -> float:
         return self._last_used_at
 
+    def is_downloaded(self) -> bool:
+        """Whether every file this needs is here. Never goes online."""
+        try:
+            path = self._model_path()
+        except RerankError:
+            return False
+        needed = ["config.json", "tokenizer.json", "tokenizer_config.json"]
+        if self.model_id == LIGHT_RERANK_MODEL:
+            needed += ["modules.json", "2_Dense/model.safetensors", "3_LayerNorm/model.safetensors",
+                       "4_Dense/model.safetensors"]
+        return self._config_error is None and all((path / name).is_file() for name in needed)
+
     # --- lifecycle ----------------------------------------------------------------
 
-    def _pick_device(self) -> str:
+    def pick_device(self) -> str:
         from .engine_torch import pick_device
 
         own = (self._device_pref or os.environ.get("EVSEARCH_RERANK_DEVICE", "")).strip().lower()
@@ -222,7 +234,7 @@ class Reranker:
                     "again with EVSEARCH_GPU=auto (from a clone: `uv sync --extra torch`)."
                 )
             path = self._model_path()
-            device = self._pick_device()
+            device = self.pick_device()
             try:
                 with self._load_lock:
                     self._load_weights(path, device)

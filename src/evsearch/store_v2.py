@@ -828,6 +828,15 @@ class StoreV2:
         self._conn.commit()
         return int(cur.rowcount)
 
+    def get_chunk_texts(self, chunk_ids: Sequence[int]) -> dict[int, str]:
+        """The full text of each chunk (its OCR text when it has no body), by chunk id."""
+        ids = [int(i) for i in chunk_ids]
+        if not ids:
+            return {}
+        marks = ",".join("?" * len(ids))
+        rows = self._conn.execute(f"SELECT rowid, body, ocr_text FROM fts WHERE rowid IN ({marks})", ids)
+        return {int(rowid): body or ocr or "" for rowid, body, ocr in rows}
+
     def get_neighbor_chunks(
         self,
         path: str | Path,

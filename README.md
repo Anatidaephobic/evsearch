@@ -75,6 +75,8 @@ evsearch search --image reference.jpg
 evsearch search "binary search implementation" --scope code
 ```
 
+With the [rerank model](#rerank-a-shortlist) set up, the text results among the best 20 are read again next to your words and put in a better order.
+
 ## Use it from other apps
 
 On Windows, the server listens on a private pipe that only your account can open, so other accounts on the PC can't search your files. The search window uses that pipe. To let other apps in, start it with a network port:
@@ -87,7 +89,7 @@ Every account on the computer can reach that port, so only do this if that's fin
 
 ### Rerank a shortlist
 
-The embedding model is good at finding the right passages and weaker at putting them in order. `POST /v1/rerank` reads your query next to each passage and re-sorts them, on your computer. Search in the launcher and `evsearch search` don't use it yet.
+The embedding model is good at finding the right passages and weaker at putting them in order. `POST /v1/rerank` reads your query next to each passage and re-sorts them, on your computer. Once the model is downloaded, search does this on its own.
 
 It needs PyTorch on a graphics card, so Windows or Linux with the `torch` extra (run the installer again with `EVSEARCH_GPU=auto`). The Mac (MLX) doesn't have it. Download a model once:
 
@@ -96,7 +98,11 @@ evsearch pull --reranker          # Yuanbao-Reranker-0.6B, about 1.2 GB
 evsearch pull --reranker ettin    # smaller and faster, English only, about 0.6 GB
 ```
 
-Then send the best 20 or so passages:
+After that, the launcher, `evsearch search` and `POST /v1/search` re-sort the text results among their best 20. Pictures, sound and video keep their places, and so does a search for a code or ID. If reranking can't run, you get the first order. Turn it off with the launcher's **Better result order** switch, or for one search with `evsearch search --no-rerank`.
+
+In `POST /v1/search`, `"rerank": false` answers at once in the first order, and `"rerank_available": true` then says that asking again would re-sort. `"reranked": true` marks an answer that was re-sorted, and each result the model placed has a `rerank_score`.
+
+To rerank your own list, send the best 20 or so passages:
 
 ```bash
 curl -s http://127.0.0.1:8174/v1/rerank -H "Content-Type: application/json" \
@@ -113,12 +119,14 @@ curl -s http://127.0.0.1:8174/v1/rerank -H "Content-Type: application/json" \
 - Yuanbao scores run from 0 to 1. Ettin scores are open-ended numbers; only their order matters.
 - Use Ettin with `evsearch serve --rerank-model ettin` or `EVSEARCH_RERANK_MODEL=ettin`.
 - The model loads on the first request and unloads when idle or on `POST /v1/unload`.
-- If it can't run, the answer says why, and you can keep the order you had: `501` on a Mac or without PyTorch, `503` when the model isn't downloaded, there's no graphics card, or it doesn't fit in memory. A request never downloads anything, and no code from a model's repository runs.
+- If it can't run, the answer says why, and you can keep the order you had: `501` on a Mac or without PyTorch, `503` when the model isn't downloaded, there's no graphics card, or it doesn't fit in memory. Neither a search nor a request to this route downloads anything, and no code from a model's repository runs.
 - On the processor it takes many seconds per request, so it only does that if you set `EVSEARCH_RERANK_DEVICE=cpu`.
 
 ## Run the search window
 
 The install script installs it. The default shortcut is ⌥⌘Space on macOS and Ctrl+Alt+Space on Windows. The launcher starts `evsearch serve` by itself when it needs it.
+
+**Better result order** (Settings → General, under Search) turns reranking on or off; turning it on the first time downloads the model. Results show at once in their first order, and the text ones can change places a moment later.
 
 The ready-made builds aren't signed with a publisher certificate. Downloaded by the install script, they open as usual. Downloaded in a browser, Windows SmartScreen may warn about an unknown publisher (More info, then Run anyway), and macOS refuses to open the app until you choose Open Anyway in System Settings → Privacy & Security. The Mac build is signed only ad hoc and isn't notarized, because that needs a paid Apple Developer ID.
 
