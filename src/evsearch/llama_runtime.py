@@ -308,7 +308,7 @@ class _ChildHandler(urllib.request.HTTPHandler):
 
 
 class LlamaServer:
-    """One ``llama-server`` child process serving embeddings on localhost."""
+    """One ``llama-server`` child process on localhost: embeddings, or ``task_args``' work."""
 
     def __init__(
         self,
@@ -319,12 +319,14 @@ class LlamaServer:
         gpu: bool = True,
         parallel: int = 1,
         log_name: str = "llama-server.log",
+        task_args: Optional[Sequence[str]] = None,
     ) -> None:
         self.server = server
         self.model = model
         self.mmproj = mmproj
         self.gpu = gpu
         self.parallel = max(1, int(parallel))
+        self.task_args = None if task_args is None else list(task_args)
         self.port = _free_port()
         self.url = f"http://127.0.0.1:{self.port}"
         # Other programs on this computer can reach the port too, so each run gets its own key.
@@ -338,9 +340,12 @@ class LlamaServer:
         self.load_seconds = 0.0
 
     def start(self, timeout: float = 180.0) -> None:
-        args = [
-            str(self.server), "-m", str(self.model), "--embeddings", "--pooling", "mean",
+        task = self.task_args if self.task_args is not None else [
+            "--embeddings", "--pooling", "mean",
             "-c", str(_CTX * self.parallel), "-b", str(_CTX), "-ub", str(_CTX), "-np", str(self.parallel),
+        ]
+        args = [
+            str(self.server), "-m", str(self.model), *task,
             "-ngl", "99" if self.gpu else "0", "--host", "127.0.0.1", "--port", str(self.port), "--no-webui",
         ]
         if self.mmproj is not None:
@@ -455,6 +460,9 @@ class LlamaServer:
             raise RuntimeError(f"llama-server returned {len(rows)} embeddings for {n} inputs")
         out = np.stack([np.asarray(r["embedding"], dtype=np.float32).reshape(-1) for r in rows])
         return out / np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-9)
+
+    def post(self, path: str, body: Any, *, timeout: float = 900) -> Any:
+        return self._post(path, body, timeout=timeout)
 
     def embed_token_ids(self, sequences: Sequence[Sequence[int]]) -> np.ndarray:
         """Mean-pooled, L2-normalized embeddings for already-tokenized sequences."""

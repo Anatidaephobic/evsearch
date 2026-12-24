@@ -186,14 +186,17 @@ def test_bad_setting_fails_the_request_not_the_start(monkeypatch):
         r.score(QUERY, DOCS)
 
 
-def test_mlx_and_llama_only_installs_say_they_cannot(monkeypatch):
+def test_mlx_and_installs_without_pytorch_say_they_cannot(monkeypatch):
     with pytest.raises(RerankUnsupported, match="MLX") as error:
         Reranker(backend="mlx").score(QUERY, DOCS)
     assert error.value.status == 501
     real = importlib.util.find_spec
     monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == "torch" else real(name, *a))
     with pytest.raises(RerankUnsupported, match="needs PyTorch"):
-        Reranker(backend="llama").score(QUERY, DOCS)
+        Reranker(backend="torch").score(QUERY, DOCS)
+    # llama.cpp has no Ettin; the default model runs there (test_llama_rerank.py).
+    with pytest.raises(RerankUnsupported, match="needs PyTorch"):
+        Reranker("ettin", backend="llama").score(QUERY, DOCS)
 
 
 def test_too_little_memory_is_reported_before_loading(cpu, monkeypatch, qwen_dir):

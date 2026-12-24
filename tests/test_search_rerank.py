@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from evsearch import cli, search_rerank
+from evsearch import cli, llama_rerank, search_rerank
 from evsearch.reranker import RerankError
 from evsearch.server import create_app
 from evsearch.store_v2 import ChunkInput, StoreV2
@@ -134,7 +134,7 @@ def test_setup_switch_downloads_once_turned_on(api, monkeypatch):
     here = []
     monkeypatch.setattr(reranker, "is_downloaded", lambda: bool(here))
     monkeypatch.setattr(reranker, "pick_device", lambda: "cuda")
-    monkeypatch.setattr(search_rerank, "download_rerank_model", lambda model: here.append(model))
+    monkeypatch.setattr(search_rerank, "download_rerank_model", lambda model, **_: here.append(model))
     search_rerank.settings_path().unlink()
 
     status = client.get("/v1/rerank/setup").json()
@@ -155,9 +155,16 @@ def test_setup_says_why_a_computer_cannot(api, monkeypatch):
     status = client.get("/v1/rerank/setup").json()
     assert not status["supported"] and status["reason"] == "Not on a Mac yet." and not status["enabled"]
     assert client.post("/v1/rerank/setup", json={"enabled": True}).status_code == 409
-    reranker.backend = "llama"
+    reranker.backend = "torch"
     monkeypatch.setattr(search_rerank, "_has_torch", lambda: False)
     assert "PyTorch" in client.get("/v1/rerank/setup").json()["reason"]
+    reranker.backend = "llama"
+    monkeypatch.setattr(llama_rerank, "find_server", lambda: Path("llama-server"))
+    monkeypatch.setattr(llama_rerank, "graphics_memory_mib", lambda: None)
+    assert "graphics card" in client.get("/v1/rerank/setup").json()["reason"]
+    monkeypatch.setattr(llama_rerank, "graphics_memory_mib", lambda: 6000)
+    status = client.get("/v1/rerank/setup").json()
+    assert status["supported"] and status["download_gb"] == 0.6
 
 
 def test_command_line_search_reranks_and_can_be_told_not_to(tmp_path, monkeypatch, capsys):
