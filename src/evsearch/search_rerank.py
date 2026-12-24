@@ -19,7 +19,13 @@ import time
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-from .reranker import RerankError, Reranker, RerankUnsupported, download_rerank_model
+from .reranker import (
+    DEFAULT_RERANK_MODEL,
+    RerankError,
+    Reranker,
+    RerankUnsupported,
+    download_rerank_model,
+)
 
 RERANK_DEPTH = 20
 # After a failure (no GPU, card full), leave search alone for a while instead of trying on every key.
@@ -70,7 +76,7 @@ class SearchReranker:
         """Whether a search should try to rerank. Cheap: it doesn't import PyTorch."""
         return (
             self.reranker.backend != "mlx"
-            and _has_torch()
+            and (self.reranker.backend == "llama" or _has_torch())
             and time.monotonic() >= self._retry_at
             and self.reranker.is_downloaded()
             and self.enabled()
@@ -120,12 +126,27 @@ class SearchReranker:
         """Why this computer can't rerank, in plain words, or None. May import PyTorch."""
         if self.reranker.backend == "mlx":
             return "Not on a Mac yet."
+        if self.reranker.backend == "llama":
+            return self._llama_unsupported_reason()
         if not _has_torch():
             return "Needs PyTorch, which this install doesn't have."
         try:
             self.reranker.pick_device()
         except (RerankError, RerankUnsupported):
             return "Needs a graphics card that PyTorch can use."
+        return None
+
+    def _llama_unsupported_reason(self) -> Optional[str]:
+        from . import llama_rerank
+
+        if self.reranker.model_id != DEFAULT_RERANK_MODEL:
+            return "This rerank model needs PyTorch."
+        if llama_rerank.find_server() is None:
+            return None  # Turning it on downloads llama.cpp too.
+        try:
+            self.reranker.pick_device()
+        except (RerankError, RerankUnsupported):
+            return "Needs a graphics card that llama.cpp can use."
         return None
 
     def status(self) -> dict[str, Any]:
@@ -137,6 +158,7 @@ class SearchReranker:
             "downloaded": self.reranker.is_downloaded(),
             "enabled": reason is None and self.enabled(),
             "downloading": self.downloading,
+            "download_gb": self.reranker.download_gb(),
             "error": self.error,
         }
 
@@ -158,7 +180,7 @@ class SearchReranker:
 
     def _download(self) -> None:
         try:
-            download_rerank_model(self.reranker.model_id)
+            download_rerank_model(self.reranker.model_id, backend=self.reranker.backend)
         except Exception as exc:
             self.error = f"The download didn't finish: {exc}"
         finally:

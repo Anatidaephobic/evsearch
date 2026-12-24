@@ -122,13 +122,18 @@ def _cmd_pull(args: argparse.Namespace) -> int:
     from .engine import resolve_local_model_path
 
     if args.reranker is not None:
-        from .reranker import download_rerank_model, resolve_rerank_model
+        from .reranker import RerankUnsupported, download_rerank_model, resolve_rerank_model
 
         t0 = time.perf_counter()
         model_id = resolve_rerank_model(args.reranker or None)
         print(f"Downloading / verifying {model_id} ...", file=sys.stderr)
-        path = download_rerank_model(model_id)
-        total_bytes = sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
+        from . import engine_common
+
+        try:
+            path = download_rerank_model(model_id, backend=engine_common.BACKEND)
+        except RerankUnsupported as exc:
+            raise SystemExit(str(exc)) from exc
+        total_bytes = sum(p.stat().st_size for p in ([path] if path.is_file() else path.rglob("*")) if p.is_file())
         print(json.dumps({
             "model_id": model_id,
             "local_path": str(path),

@@ -603,6 +603,7 @@ MODEL_REVISIONS: dict[str, str] = {
     "mlx-community/embeddinggemma-2-8bit": "7505ef2f8ddef45efef6d060865f27989b3c9cec",
     "Yuanbao-Search/Yuanbao-Reranker-0.6B": "67ca28e610fd09986bd572cdf70b880e412a0be3",
     "cross-encoder/ettin-reranker-150m-v1": "025501c4e0f9bbeb4c5b198318e0089ff061cc14",
+    "ai-babai/Yuanbao-Reranker-0.6B-GGUF": "12f8509837f165c2536261ef7ed6317acf53de74",
 }
 
 

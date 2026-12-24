@@ -118,6 +118,9 @@ pub struct RerankSetup {
     pub enabled: bool,
     #[serde(default)]
     pub downloading: bool,
+    /// About how much turning it on downloads.
+    #[serde(default)]
+    pub download_gb: Option<f64>,
     #[serde(default)]
     pub error: Option<String>,
 }

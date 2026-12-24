@@ -214,10 +214,13 @@ impl SettingsView {
         }
         // Saved as on but with no model (a download that failed) shows as off, so a click retries.
         let on = rerank.enabled && (rerank.downloaded || rerank.downloading);
-        let hint = "Reads the best text results again on your graphics card and puts the closest first. \
-                    Turning it on the first time downloads a model of about 1.2 GB.";
+        let size = rerank.download_gb.map(|gb| format!(" of about {gb:.1} GB")).unwrap_or_default();
+        let hint = format!(
+            "Reads the best text results again on your graphics card and puts the closest first. \
+             Turning it on the first time downloads a model{size}."
+        );
         let control = toggle("rerank", on, theme).on_click(cx.listener(move |this, _, _, cx| this.set_rerank(!on, cx)));
-        let mut rows = vec![setting_row(label, Some(hint), control, theme).into_any_element()];
+        let mut rows = vec![setting_row(label, Some(&hint), control, theme).into_any_element()];
         if rerank.downloading {
             rows.push(note("Downloading the model…".into(), theme.accent));
         }

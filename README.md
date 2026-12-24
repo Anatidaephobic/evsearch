@@ -91,12 +91,14 @@ Every account on the computer can reach that port, so only do this if that's fin
 
 The embedding model is good at finding the right passages and weaker at putting them in order. `POST /v1/rerank` reads your query next to each passage and re-sorts them, on your computer. Once the model is downloaded, search does this on its own.
 
-It needs PyTorch on a graphics card, so Windows or Linux with the `torch` extra (run the installer again with `EVSEARCH_GPU=auto`). The Mac (MLX) doesn't have it. Download a model once:
+It needs a graphics card, on Windows or Linux. The Mac (MLX) doesn't have it. Download a model once:
 
 ```bash
-evsearch pull --reranker          # Yuanbao-Reranker-0.6B, about 1.2 GB
-evsearch pull --reranker ettin    # smaller and faster, English only, about 0.6 GB
+evsearch pull --reranker          # Yuanbao-Reranker-0.6B: about 0.6 GB with llama.cpp, 1.2 GB with PyTorch
+evsearch pull --reranker ettin    # smaller and faster, English only, about 0.6 GB; PyTorch only
 ```
+
+With the llama.cpp runtime (the usual one), the model runs in a second llama.cpp server, from an 8-bit [GGUF conversion by ai-babai](https://huggingface.co/ai-babai/Yuanbao-Reranker-0.6B-GGUF) pinned to one version. Its prompt differs from the model card's by two line breaks, so its scores are close to PyTorch's but not the same.
 
 After that, the launcher, `evsearch search` and `POST /v1/search` re-sort the text results among their best 20. Pictures, sound and video keep their places, and so does a search for a code or ID. If reranking can't run, you get the first order. Turn it off with the launcher's **Better result order** switch, or for one search with `evsearch search --no-rerank`.
 
@@ -119,7 +121,7 @@ curl -s http://127.0.0.1:8174/v1/rerank -H "Content-Type: application/json" \
 - Yuanbao scores run from 0 to 1. Ettin scores are open-ended numbers; only their order matters.
 - Use Ettin with `evsearch serve --rerank-model ettin` or `EVSEARCH_RERANK_MODEL=ettin`.
 - The model loads on the first request and unloads when idle or on `POST /v1/unload`.
-- If it can't run, the answer says why, and you can keep the order you had: `501` on a Mac or without PyTorch, `503` when the model isn't downloaded, there's no graphics card, or it doesn't fit in memory. Neither a search nor a request to this route downloads anything, and no code from a model's repository runs.
+- If it can't run, the answer says why, and you can keep the order you had: `501` on a Mac (or for Ettin without PyTorch), `503` when the model isn't downloaded, there's no graphics card, or it doesn't fit in memory. Neither a search nor a request to this route downloads anything, and no code from a model's repository runs.
 - On the processor it takes many seconds per request, so it only does that if you set `EVSEARCH_RERANK_DEVICE=cpu`.
 
 ## Run the search window
