@@ -26,6 +26,7 @@ from .engine import (
     MultimodalItem,
 )
 from .reranker import RerankError, Reranker, is_out_of_memory
+from .search_rerank import SearchReranker
 from .store_v2 import DEFAULT_DB_V2_PATH, StoreV2
 from .watch_v2 import InteractiveGPUGate, default_interactive_lock_path
 
@@ -351,6 +352,8 @@ def create_app(
     app.include_router(build_library_router(
         db_path=lambda: app.state.db_path,
         embed_query=embed_query,
+        search_reranker=SearchReranker(reranker),
+        gate=gate,
         **({"helper_factory": helper_factory} if helper_factory is not None else {}),
     ))
     app.include_router(build_watch_router(

@@ -8,6 +8,7 @@ reading the same SQLite index, and they never index or change files.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import os
 import stat
@@ -22,6 +23,8 @@ import numpy as np
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
+from .reranker import RerankUnsupported
+from .search_rerank import RERANK_DEPTH
 from .store_v2 import VALID_CENTERING_BUCKETS, StoreV2
 
 # Hits whose file can be drawn as a picture, by file kind.
@@ -51,6 +54,14 @@ class SearchRequest(BaseModel):
     with_thumbnail_only: bool = Field(
         default=False, description="Keep only hits that have a thumbnail (photos, video frames, PDF pages).",
     )
+    rerank: bool = Field(
+        default=True, description="Re-sort text passages with the reranker, when it is set up. `false` answers "
+        "at once with the first order.",
+    )
+
+
+class RerankSetup(BaseModel):
+    enabled: bool
 
 
 class SimilarRequest(BaseModel):
@@ -234,6 +245,8 @@ def build_library_router(
     db_path: Callable[[], Path],
     embed_query: Callable[..., np.ndarray],
     helper_factory: Callable[[], Any] = _default_helper_factory,
+    search_reranker: Optional[Any] = None,
+    gate: Optional[Any] = None,
 ) -> APIRouter:
     """Routes over the index at `db_path()`; `embed_query` turns a query into a vector."""
     router = APIRouter()
@@ -257,7 +270,7 @@ def build_library_router(
     def rows_for(
         store: StoreV2, hits: list[Any], *, top_k: int, formats: set[str], with_thumbnail_only: bool,
         refetch_contexts: bool, skip: Callable[[Any], bool] = lambda _hit: False,
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], list[Any]]:
         from .ranking_v2 import WEAK_HIT_RATIO
 
         def keep(hit: Any) -> bool:
@@ -279,7 +292,21 @@ def build_library_router(
             contexts = store.get_contexts_for_path(hit.file_path) if refetch_contexts else hit.contexts
             weak = (top_score > 0 and hit.score < WEAK_HIT_RATIO * top_score) if filtered else hit.weak
             rows.append(_hit_row(rank, hit, contexts, weak))
-        return rows
+        return rows, kept
+
+    def rerank_rows(
+        store: StoreV2, query: str, rows: list[dict[str, Any]], hits: list[Any],
+    ) -> tuple[list[dict[str, Any]], bool]:
+        with gate.interactive() if gate is not None else contextlib.nullcontext():
+            order, scores = search_reranker.reorder(store, query, hits)
+        # "Weak" goes with the place in the list, so a passage moved up is shown with the strong ones.
+        weak = [row["weak"] for row in rows]
+        moved = [rows[i] for i in order]
+        for position, (row, source) in enumerate(zip(moved, order)):
+            row["rank"], row["weak"] = position + 1, weak[position]
+            if source in scores:
+                row["rerank_score"] = round(scores[source], 6)
+        return moved, bool(scores)
 
     def run_search(req: SearchRequest) -> dict[str, Any]:
         from .ranking_v2 import default_min_z, search_v2
@@ -293,6 +320,14 @@ def build_library_router(
         scope = None if req.scope == "all" else req.scope
         query_mode = ("multimodal" if query_text else "media_only") if has_media else "text"
         post_filter = bool(formats) or req.with_thumbnail_only
+        # Only a query in words can be reranked.
+        may_rerank = bool(
+            query_text and not has_media and req.top_k and search_reranker is not None and search_reranker.ready()
+        )
+        reranking = may_rerank and req.rerank
+        # The reranker reads the best 20, also when fewer are asked for.
+        keep = max(req.top_k, RERANK_DEPTH) if reranking else req.top_k
+        reranked = available = False
         with open_store() as store:
             stats = store.stats()
             q_vec = None
@@ -311,7 +346,7 @@ def build_library_router(
                 modalities=modalities,
                 scope=scope,
                 # File-level filters run after ranking; rank every file so none is cut off by top_k.
-                top_k=stats["files"] if post_filter and req.top_k else req.top_k,
+                top_k=stats["files"] if post_filter and req.top_k else keep,
                 group_by_file=req.group_by_file,
                 min_z=default_min_z(req.min_z, stats["chunks"]),
                 languages=validate_modalities(req.languages),
@@ -320,9 +355,17 @@ def build_library_router(
                 confident_only=req.confident_only,
                 include_contexts=not post_filter,
             )
-            rows = rows_for(store, hits, top_k=req.top_k, formats=formats,
-                            with_thumbnail_only=req.with_thumbnail_only, refetch_contexts=post_filter)
-        return {"query": req.query, "dim": stats["dim"], "count": len(rows), "hits": rows}
+            rows, kept = rows_for(store, hits, top_k=keep, formats=formats,
+                                  with_thumbnail_only=req.with_thumbnail_only, refetch_contexts=post_filter)
+            if reranking:
+                rows, reranked = rerank_rows(store, query_text, rows, kept)
+                rows = rows[: req.top_k]
+            elif may_rerank:
+                available = bool(search_reranker.candidates(kept))
+        return {
+            "query": req.query, "dim": stats["dim"], "count": len(rows), "hits": rows,
+            "reranked": reranked, "rerank_available": available,
+        }
 
     def run_similar(req: SimilarRequest) -> dict[str, Any]:
         from .ranking_v2 import search_v2
@@ -354,7 +397,7 @@ def build_library_router(
                 include_contexts=False,
             )
             source_id = source.id
-            rows = rows_for(
+            rows, _ = rows_for(
                 store, hits, top_k=req.top_k, formats=set(), with_thumbnail_only=req.with_thumbnail_only,
                 refetch_contexts=True,
                 skip=(lambda hit: hit.file_id == source_id) if not req.include_same_file else (lambda _hit: False),
@@ -369,6 +412,22 @@ def build_library_router(
             raise
         except (ValueError, FileNotFoundError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if search_reranker is not None:
+        @router.get("/v1/rerank/setup")
+        async def rerank_status() -> dict[str, Any]:
+            return await asyncio.to_thread(search_reranker.status)
+
+        @router.post("/v1/rerank/setup")
+        async def rerank_setup(req: RerankSetup) -> dict[str, Any]:
+            def apply() -> dict[str, Any]:
+                search_reranker.set_enabled(req.enabled)
+                return search_reranker.status()
+
+            try:
+                return await asyncio.to_thread(apply)
+            except RerankUnsupported as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @router.post("/v1/search/similar")
     async def similar(req: SimilarRequest) -> dict[str, Any]:

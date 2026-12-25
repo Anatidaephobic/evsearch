@@ -29,6 +29,9 @@ pub struct SearchRequest {
     pub top_k: u32,
     pub group_by_file: bool,
     pub with_thumbnail_only: bool,
+    /// Ask the server to re-sort text results with its rerank model. Without it the answer comes
+    /// at once and says whether asking again would re-sort anything.
+    pub rerank: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -63,6 +66,9 @@ pub struct Hit {
     pub centering_bucket: Option<String>,
     #[serde(default)]
     pub score: f64,
+    /// Set on the results the rerank model put in order.
+    #[serde(default)]
+    pub rerank_score: Option<f64>,
     #[serde(default)]
     pub z: f64,
     #[serde(default)]
@@ -95,6 +101,25 @@ pub struct SearchResponse {
     pub count: u32,
     #[serde(default)]
     pub hits: Vec<Hit>,
+    #[serde(default)]
+    pub rerank_available: bool,
+}
+
+/// The "better result order" switch, as the server sees it.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct RerankSetup {
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub downloaded: bool,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub downloading: bool,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -461,6 +486,16 @@ impl Client {
         read_json(self.agent.put(&self.url("/v1/watch/background")).send_json(&body))
     }
 
+    pub fn rerank_setup(&self) -> Result<RerankSetup, ApiError> {
+        // The first answer after a start can wait for PyTorch to load.
+        read_json(self.slow_agent.get(&self.url("/v1/rerank/setup")).call())
+    }
+
+    pub fn set_rerank(&self, enabled: bool) -> Result<RerankSetup, ApiError> {
+        let body = serde_json::json!({ "enabled": enabled });
+        read_json(self.slow_agent.post(&self.url("/v1/rerank/setup")).send_json(&body))
+    }
+
     pub fn warm(&self) -> Result<Value, ApiError> {
         read_json(self.agent.post(&self.url("/v1/warm")).send_empty())
     }
@@ -618,6 +653,7 @@ mod tests {
             top_k: 20,
             group_by_file: true,
             with_thumbnail_only: false,
+            rerank: false,
         };
         let all = client.search(&req).expect("search");
         assert_eq!(all.hits.first().map(|h| h.file_name.as_str()), Some("sync-notes.md"));

@@ -9,7 +9,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 
-use crate::api::{ApiError, Background, FolderCount, Health, Job, LeftOut, Runtime, WatchConfig, WatchStatus};
+use crate::api::{
+    ApiError, Background, FolderCount, Health, Job, LeftOut, RerankSetup, Runtime, WatchConfig, WatchStatus,
+};
 use crate::hotkey::Shortcut;
 use crate::results;
 use crate::settings::Settings;
@@ -58,6 +60,8 @@ pub struct SettingsView {
     engine_message: Option<String>,
     background: Option<Background>,
     background_message: Option<String>,
+    rerank: Option<RerankSetup>,
+    rerank_message: Option<String>,
     runtime: Option<Runtime>,
     runtime_message: Option<String>,
     /// A speed check started from this window is going; restart the server after it if needed.
@@ -93,6 +97,8 @@ impl SettingsView {
             engine_message: None,
             background: None,
             background_message: None,
+            rerank: None,
+            rerank_message: None,
             runtime: None,
             runtime_message: None,
             runtime_started: false,
@@ -106,7 +112,8 @@ impl SettingsView {
                 cx.background_executor().timer(Duration::from_secs(5)).await;
                 let keep = this.update(cx, |this, cx| {
                     let running = matches!(&this.status, Load::Ready(s) if s.running);
-                    if this.page != Page::General || running {
+                    let downloading = this.rerank.as_ref().is_some_and(|r| r.downloading);
+                    if this.page != Page::General || running || downloading {
                         this.reload(cx);
                     }
                 });
@@ -127,6 +134,10 @@ impl SettingsView {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         let client = AppState::client(cx);
+        // Asked for only where it's shown: the server loads PyTorch to answer.
+        if self.page == Page::General {
+            self.reload_rerank(cx);
+        }
         let work = cx
             .background_executor()
             .spawn(async move { (client.watch_status(), client.health(), client.background(), client.runtime()) });
@@ -153,6 +164,67 @@ impl SettingsView {
             });
         })
         .detach();
+    }
+
+    fn reload_rerank(&mut self, cx: &mut Context<Self>) {
+        let client = AppState::client(cx);
+        let work = cx.background_executor().spawn(async move { client.rerank_setup() });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(rerank) = result {
+                    this.rerank = Some(rerank);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn set_rerank(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let client = AppState::client(cx);
+        let work = cx.background_executor().spawn(async move { client.set_rerank(enabled) });
+        self.rerank_message = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(rerank) => this.rerank = Some(rerank),
+                    Err(err) => this.rerank_message = Some(format!("Couldn't change the result order: {err}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The "Better result order" row, once the server has said whether this computer can do it.
+    /// Macs can't yet, so they don't get the row.
+    fn rerank_rows(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(rerank) = self.rerank.as_ref().filter(|_| !cfg!(target_os = "macos")) else {
+            return Vec::new();
+        };
+        let label = "Better result order";
+        let note = |text: String, color| div().text_color(color).text_size(px(12.)).child(text).into_any_element();
+        if !rerank.supported {
+            let why = rerank.reason.clone().unwrap_or_default();
+            let control = div().text_color(theme.faint).text_size(px(12.)).child("Not on this computer");
+            return vec![setting_row(label, Some(&why), control, theme).into_any_element()];
+        }
+        // Saved as on but with no model (a download that failed) shows as off, so a click retries.
+        let on = rerank.enabled && (rerank.downloaded || rerank.downloading);
+        let hint = "Reads the best text results again on your graphics card and puts the closest first. \
+                    Turning it on the first time downloads a model of about 1.2 GB.";
+        let control = toggle("rerank", on, theme).on_click(cx.listener(move |this, _, _, cx| this.set_rerank(!on, cx)));
+        let mut rows = vec![setting_row(label, Some(hint), control, theme).into_any_element()];
+        if rerank.downloading {
+            rows.push(note("Downloading the model…".into(), theme.accent));
+        }
+        if let Some(error) = self.rerank_message.clone().or_else(|| rerank.error.clone()) {
+            rows.push(note(error, theme.red));
+        }
+        rows
     }
 
     // Watch settings --------------------------------------------------------------------------
@@ -833,6 +905,7 @@ impl SettingsView {
             cx.notify();
         }));
         let login_on = crate::autostart::is_enabled().unwrap_or(settings.open_at_login);
+        let rerank_rows = self.rerank_rows(theme, cx);
         div()
             .flex()
             .flex_col()
@@ -896,7 +969,8 @@ impl SettingsView {
                             |count, cx| Settings::update(cx, |s| s.result_count = count),
                         ),
                         theme,
-                    )),
+                    ))
+                    .children(rerank_rows),
             )
     }
 

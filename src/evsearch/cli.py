@@ -770,8 +770,21 @@ def _context_rows(contexts: Sequence[tuple[str, str]]) -> list[dict[str, str]]:
     return [{"path_prefix": prefix, "description": desc} for prefix, desc in contexts]
 
 
+def _search_reranker(args: argparse.Namespace, query_text: Optional[str]) -> Any:
+    """The reranker for this search, or None: only a query in words, and only once it is set up."""
+    if args.no_rerank or not query_text or args.image or args.audio or args.video:
+        return None
+    from .engine_common import BACKEND
+    from .reranker import Reranker
+    from .search_rerank import SearchReranker
+
+    search_reranker = SearchReranker(Reranker(backend=BACKEND))
+    return search_reranker if search_reranker.ready() else None
+
+
 def _cmd_search_v2(args: argparse.Namespace, db_path: Path, query_text: Optional[str]) -> int:
     from .ranking_v2 import WEAK_HIT_RATIO, default_min_z, search_v2
+    from .search_rerank import RERANK_DEPTH
 
     if args.top_k < 0:
         raise ValueError("--top-k must be non-negative.")
@@ -797,6 +810,9 @@ def _cmd_search_v2(args: argparse.Namespace, db_path: Path, query_text: Optional
                 raise ValueError(f"Query model={model_id!r} does not match index model={stats['model_id']!r}.")
             q_vec = _embed_search_query(args, query_text, model_id=model_id, dim=dim, hybrid=True)
 
+        search_reranker = _search_reranker(args, query_text) if args.top_k else None
+        keep = max(args.top_k, RERANK_DEPTH) if search_reranker else args.top_k
+
         # Formats are file-level filters. Rank all eligible files before narrowing by
         # format so no valid hit is cut off by top-k, without changing calibration.
         hits = search_v2(
@@ -806,7 +822,7 @@ def _cmd_search_v2(args: argparse.Namespace, db_path: Path, query_text: Optional
             query_mode=query_mode,
             modalities=buckets or _csv_filter(args.modality),
             scope=scope,
-            top_k=stats["files"] if formats and args.top_k else args.top_k,
+            top_k=stats["files"] if formats and args.top_k else keep,
             group_by_file=True,
             min_z=default_min_z(args.min_z, stats["chunks"]),
             languages=_csv_filter(args.lang),
@@ -820,7 +836,7 @@ def _cmd_search_v2(args: argparse.Namespace, db_path: Path, query_text: Optional
                 hit for hit in hits
                 if hit.kind.lower() in formats or Path(hit.file_path).suffix.lower().lstrip(".") in formats
             )
-            hits = list(islice(matching, args.top_k))
+            hits = list(islice(matching, keep))
 
         rows = []
         top_score = hits[0].score if hits else 0.0
@@ -849,13 +865,26 @@ def _cmd_search_v2(args: argparse.Namespace, db_path: Path, query_text: Optional
                 "metadata": hit.metadata,
             })
 
+        reranked = False
+        if search_reranker:
+            order, scores = search_reranker.reorder(store, query_text, hits)
+            weak = [row["weak"] for row in rows]
+            rows = [rows[i] for i in order]
+            for position, (row, source) in enumerate(zip(rows, order)):
+                row["rank"], row["weak"] = position + 1, weak[position]
+                if source in scores:
+                    row["rerank_score"] = round(scores[source], 6)
+            rows = rows[: args.top_k]
+            reranked = bool(scores)
+            search_reranker.reranker.unload()
+
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
     if args.json:
-        print(json.dumps({"elapsed_ms": elapsed_ms, "dim": dim, "hits": rows}, indent=2))
+        print(json.dumps({"elapsed_ms": elapsed_ms, "dim": dim, "reranked": reranked, "hits": rows}, indent=2))
     elif not rows:
         print("No matching items found.")
     else:
-        print(f"Top {len(rows)} matches ({elapsed_ms} ms, dim={dim}):\n")
+        print(f"Top {len(rows)} matches ({elapsed_ms} ms, dim={dim}{', reranked' if reranked else ''}):\n")
         for row in rows:
             locations = ""
             if row["loc_start"] is not None:
@@ -1525,6 +1554,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--confident-only", action="store_true", help="Require language_confident=True on matched language probes.")
     p_search.add_argument("-k", "--top-k", type=int, default=10, help="Number of results (default: 10).")
     p_search.add_argument("--json", action="store_true", help="Emit JSON results.")
+    p_search.add_argument("--no-rerank", action="store_true",
+                          help="Keep the first order, even when a rerank model is set up (v0.2).")
     p_search.set_defaults(func=_cmd_search)
 
     # context

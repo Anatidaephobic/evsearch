@@ -174,6 +174,20 @@ pub fn bar_fraction(score: f64, top_score: f64) -> f32 {
     (score / top_score).clamp(0.04, 1.0) as f32
 }
 
+/// The score behind each hit's bar. The rerank model moves hits without changing their scores, so
+/// the moved ones share their scores out again from the best down, and the bars still shrink down
+/// the list.
+pub fn bar_scores(hits: &[Hit]) -> Vec<f64> {
+    let mut scores: Vec<f64> = hits.iter().map(|h| h.score).collect();
+    let moved: Vec<usize> = (0..hits.len()).filter(|&i| hits[i].rerank_score.is_some()).collect();
+    let mut shared: Vec<f64> = moved.iter().map(|&i| scores[i]).collect();
+    shared.sort_by(|a, b| b.total_cmp(a));
+    for (i, score) in moved.into_iter().zip(shared) {
+        scores[i] = score;
+    }
+    scores
+}
+
 pub fn kind_label(kind: &str) -> String {
     match kind {
         "doc" => "Document".into(),
@@ -484,6 +498,19 @@ mod tests {
             weak,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn bars_still_shrink_after_reranking() {
+        let mut hits = vec![
+            hit("moved-up.md", "doc", 0.5, false),
+            hit("photo.png", "image", 0.8, false),
+            hit("moved-down.md", "doc", 0.9, false),
+        ];
+        assert_eq!(bar_scores(&hits), vec![0.5, 0.8, 0.9]);
+        hits[0].rerank_score = Some(0.99);
+        hits[2].rerank_score = Some(0.01);
+        assert_eq!(bar_scores(&hits), vec![0.9, 0.8, 0.5]);
     }
 
     #[test]
