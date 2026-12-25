@@ -10,9 +10,10 @@ Two models are supported, both Apache-2.0 and loaded with transformers alone:
 * ``ettin`` (lighter, English only): ``cross-encoder/ettin-reranker-150m-v1``, ModernBERT with
   the model's own small scoring head. The score is the raw logit (higher is better, unbounded).
 
-This needs PyTorch, whichever runtime makes the embeddings. There is no MLX version. A request
-never downloads anything (``evsearch pull --reranker`` does) and no code from a model repo runs.
-Weights load on the first request and are released with the embedding model when idle.
+With the llama.cpp runtime the default model runs in llama.cpp (see :mod:`evsearch.llama_rerank`);
+otherwise this needs PyTorch. There is no MLX version. A request never downloads anything
+(``evsearch pull --reranker`` does) and no code from a model repo runs. Weights load on the first
+request and are released with the embedding model when idle.
 
 * ``EVSEARCH_RERANK_MODEL`` = ``yuanbao`` | ``ettin`` | a local model folder.
 * ``EVSEARCH_RERANK_DEVICE`` = ``cuda`` | ``xpu`` | ``mps`` | ``cpu`` (default: ``EVSEARCH_DEVICE``,
@@ -68,6 +69,9 @@ _MODEL_FILES = (
 # Free memory to ask for before loading in 16 bits: the peaks measured on an 8 GB card (1.3 and
 # 0.45 GB) and a little room. fp32 weights take twice as much.
 _NEEDED_BYTES_16BIT = {DEFAULT_RERANK_MODEL: 1_500_000_000, LIGHT_RERANK_MODEL: 600_000_000}
+# The same for llama.cpp's 8-bit model and its working memory.
+_NEEDED_MIB_LLAMA = 1500
+_LLAMA_ONLY_DEFAULT = "With llama.cpp only the default rerank model runs; this one needs PyTorch."
 
 
 class RerankError(Exception):
@@ -96,9 +100,18 @@ def resolve_rerank_model(name: Optional[str] = None) -> str:
     )
 
 
-def download_rerank_model(name: Optional[str] = None) -> Path:
-    """Fetch a reranker into the Hugging Face cache (the only place this module goes online)."""
+def download_rerank_model(name: Optional[str] = None, *, backend: Optional[str] = None) -> Path:
+    """Fetch a reranker into the Hugging Face cache (the only place this module goes online).
+
+    With the llama.cpp backend that is the GGUF file, and the path returned is the file.
+    """
     model_id = resolve_rerank_model(name)
+    if backend == "llama":
+        from . import llama_rerank
+
+        if model_id != DEFAULT_RERANK_MODEL:
+            raise RerankUnsupported(_LLAMA_ONLY_DEFAULT)
+        return llama_rerank.download()
     direct = Path(model_id).expanduser()
     if direct.is_dir():
         return direct.resolve()
@@ -150,8 +163,21 @@ class Reranker:
     def last_used_at(self) -> float:
         return self._last_used_at
 
+    def download_gb(self) -> float:
+        """About how much turning reranking on downloads."""
+        if self.backend == "llama":
+            return 0.6
+        return 0.6 if self.model_id == LIGHT_RERANK_MODEL else 1.2
+
     def is_downloaded(self) -> bool:
         """Whether every file this needs is here. Never goes online."""
+        if self.backend == "llama":
+            from . import llama_rerank
+
+            return (
+                self._config_error is None and self.model_id == DEFAULT_RERANK_MODEL
+                and llama_rerank.find_server() is not None and llama_rerank.gguf_path() is not None
+            )
         try:
             path = self._model_path()
         except RerankError:
@@ -165,10 +191,12 @@ class Reranker:
     # --- lifecycle ----------------------------------------------------------------
 
     def pick_device(self) -> str:
-        from .engine_torch import pick_device
-
         own = (self._device_pref or os.environ.get("EVSEARCH_RERANK_DEVICE", "")).strip().lower()
         shared = os.environ.get("EVSEARCH_DEVICE", "").strip().lower()
+        if self.backend == "llama":
+            return self._pick_llama_device(own, shared)
+        from .engine_torch import pick_device
+
         try:
             device = pick_device(own or shared)
         except RuntimeError as exc:
@@ -180,6 +208,18 @@ class Reranker:
                 "(With a GPU in this computer, check that the PyTorch build supports it: see `evsearch info`.)"
             )
         return device
+
+    def _pick_llama_device(self, own: str, shared: str) -> str:
+        from . import llama_rerank
+
+        if own == "cpu":
+            return "cpu"
+        if shared == "cpu" or llama_rerank.graphics_memory_mib() is None:
+            raise RerankError(
+                "Reranking needs a graphics card, and llama.cpp sees none here. Keep the embedding order, "
+                "or set EVSEARCH_RERANK_DEVICE=cpu to rerank slowly on the processor."
+            )
+        return "gpu"
 
     def _model_path(self) -> Path:
         direct = Path(self.model_id).expanduser()
@@ -228,6 +268,9 @@ class Reranker:
                 raise RerankError(self._config_error)
             if self._model is not None:
                 return
+            if self.backend == "llama":
+                self._load_llama()
+                return
             if importlib.util.find_spec("torch") is None:
                 raise RerankUnsupported(
                     "Reranking needs PyTorch, which isn't installed. On Windows and Linux, run the installer "
@@ -248,6 +291,29 @@ class Reranker:
                     raise RerankError(f"{self._missing_message()} ({exc})") from exc
                 raise RerankError(f"Couldn't load the rerank model {self.model_id}: {exc}") from exc
             self._last_used_at = time.monotonic()
+
+    def _load_llama(self) -> None:
+        from . import llama_rerank
+
+        if self.model_id != DEFAULT_RERANK_MODEL:
+            raise RerankUnsupported(_LLAMA_ONLY_DEFAULT)
+        server, gguf = llama_rerank.find_server(), llama_rerank.gguf_path()
+        if server is None or gguf is None:
+            raise RerankError(self._missing_message())
+        device = self.pick_device()
+        if device != "cpu":
+            free = llama_rerank.graphics_memory_mib()
+            if free is not None and free < _NEEDED_MIB_LLAMA:
+                raise RerankError(
+                    f"The rerank model does not fit in memory: it needs about {_NEEDED_MIB_LLAMA / 1000:.1f} GB "
+                    f"free on the graphics card, which has {free * 1.048576 / 1000:.1f} GB."
+                )
+        try:
+            self._model = llama_rerank.LlamaRerankModel(server, gguf, gpu=device != "cpu", max_tokens=MAX_INPUT_TOKENS)
+        except (OSError, RuntimeError) as exc:
+            raise RerankError(f"Couldn't start the rerank model: {exc}") from exc
+        self._kind, self.device = "llama", device
+        self._last_used_at = time.monotonic()
 
     def _load_weights(self, path: Path, device: str) -> None:
         import torch
@@ -273,9 +339,12 @@ class Reranker:
 
     def unload(self) -> None:
         with self._lock:
-            loaded = self._model is not None
+            loaded, kind = self._model, self._kind
             self._model = self._tokenizer = self._head = self._kind = None
-            if not loaded:
+            if loaded is None:
+                return
+            if kind == "llama":
+                loaded.close()
                 return
             gc.collect()
             import torch
@@ -298,14 +367,23 @@ class Reranker:
     def score(self, query: str, documents: Sequence[str]) -> list[float]:
         """One relevance score per document, in the order given."""
         with self._lock:
+            # A llama-server that exited by itself (a driver reset, a game taking the card) is started again.
+            if self._kind == "llama" and not self._model.running:
+                self.unload()
             self.load()
             self._last_used_at = time.monotonic()
             try:
-                run = self._score_yes_no if self._kind == "qwen3" else self._score_cls
-                scores = run(query, list(documents))
+                if self._kind == "llama":
+                    scores = self._model.score(query, list(documents))
+                else:
+                    run = self._score_yes_no if self._kind == "qwen3" else self._score_cls
+                    scores = run(query, list(documents))
             except (ValueError, RerankError):
                 raise
             except Exception as exc:
+                if self._kind == "llama":
+                    self.unload()
+                    raise RerankError(f"llama.cpp couldn't rerank: {exc} Keep the embedding order.") from exc
                 if not is_out_of_memory(exc):
                     raise
                 device = self.device
