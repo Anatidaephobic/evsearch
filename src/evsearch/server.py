@@ -25,9 +25,10 @@ from .engine import (
     ModalityMode,
     MultimodalItem,
 )
+from .own_model import OwnModelError, engine_for, index_path, is_own, load_choice
 from .reranker import RerankError, Reranker, is_out_of_memory
 from .search_rerank import SearchReranker
-from .store_v2 import DEFAULT_DB_V2_PATH, StoreV2
+from .store_v2 import StoreV2
 from .watch_v2 import InteractiveGPUGate, default_interactive_lock_path
 
 # Per-request timings, filled in by `embed_query` (which runs in a worker thread with a copy of
@@ -187,6 +188,7 @@ def create_app(
     from . import watch_settings
     from .engine_common import BACKEND
     from .server_library import build_library_router
+    from .server_model import build_model_router
     from .server_runtime import RuntimeCheck, build_runtime_router
     from .server_watch import WatchJobRunner, build_watch_router
     engine = EmbeddingEngine(
@@ -259,7 +261,15 @@ def create_app(
     app.state.engine = engine
     app.state.reranker = reranker
     app.state.gpu_gate = gate
-    app.state.db_path = Path(db_path or DEFAULT_DB_V2_PATH).expanduser().resolve()
+    # Without a --db, the index follows the model picked in the launcher (one index each).
+    follows_model = db_path is None
+    try:
+        picked = load_choice() if follows_model else None
+    except OwnModelError as exc:
+        # Start anyway, so the launcher can put it right. Watch and own-model search still refuse.
+        print(exc, file=sys.stderr, flush=True)
+        picked = None
+    app.state.db_path = Path(db_path or index_path(picked)).expanduser().resolve()
     app.state.watch_state_dir = Path(watch_state_dir or DEFAULT_WATCH_STATE_DIR).expanduser().resolve()
     app.state.watch_config_path = Path(
         watch_config_path or watch_settings.default_watch_config_path()
@@ -326,6 +336,16 @@ def create_app(
         """Embed a search query with this server's engine, matching the index's model and dim."""
         from .engine import resolve_model_id
 
+        if is_own(model_id):
+            # Your own model runs in its own server, so it needs neither the GPU gate nor this engine.
+            own = engine_for(model_id)
+            if image or audio or video:
+                item = MultimodalItem(
+                    text=text, images=[image] if image else [], audio=[audio] if audio else [],
+                    videos=[video] if video else [],
+                )
+                return own.embed_items([item], dim=dim)[0]
+            return own.embed_texts([text or ""], dim=dim)[0]
         if model_id and resolve_model_id(model_id) != resolve_model_id(engine.model_id):
             raise HTTPException(
                 status_code=409,
@@ -366,6 +386,20 @@ def create_app(
         before_run=free_models,
         blocked=lambda: "Wait for the speed check to finish first." if runtime_check.running else None,
     ))
+
+    def switch_index(choice: Any) -> Path:
+        if follows_model:
+            app.state.db_path = index_path(choice).expanduser().resolve()
+        engine.unload(keep_tokenizer=True)
+        return app.state.db_path
+
+    app.include_router(build_model_router(
+        switch_index=switch_index,
+        db_path=lambda: app.state.db_path,
+        config_path=lambda: app.state.watch_config_path,
+        watch_runner=watch_runner,
+        busy=lambda: "Wait for the speed check to finish first." if runtime_check.running else None,
+    ))
     app.include_router(build_runtime_router(
         check=runtime_check,
         backend=BACKEND,
@@ -405,7 +439,9 @@ def create_app(
         if not path.is_file():
             return False
         with StoreV2(path) as store:
-            return bool(store.stats()["vectors"])
+            stats = store.stats()
+        # An index from your own model needs nothing loaded here.
+        return bool(stats["vectors"]) and not is_own(stats["model_id"])
 
     def warm_up() -> None:
         try:

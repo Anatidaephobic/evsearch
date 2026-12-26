@@ -125,6 +125,24 @@ pub struct RerankSetup {
     pub error: Option<String>,
 }
 
+/// Which model indexes and searches your text: the built-in one, or your own server's.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ModelSetup {
+    #[serde(default)]
+    pub own: bool,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
+    /// Whether the server is on this computer, so nothing leaves it.
+    #[serde(default)]
+    pub local: bool,
+    #[serde(default)]
+    pub has_key: bool,
+    #[serde(default)]
+    pub warning: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Health {
     #[serde(default)]
@@ -497,6 +515,23 @@ impl Client {
     pub fn set_rerank(&self, enabled: bool) -> Result<RerankSetup, ApiError> {
         let body = serde_json::json!({ "enabled": enabled });
         read_json(self.slow_agent.post(&self.url("/v1/rerank/setup")).send_json(&body))
+    }
+
+    pub fn model_setup(&self) -> Result<ModelSetup, ApiError> {
+        read_json(self.agent.get(&self.url("/v1/model")).call())
+    }
+
+    /// Tries the server and switches to it. `allow_remote` says the person saw that their text
+    /// leaves this computer; without it such an address is refused with status 428.
+    pub fn set_model(&self, base_url: &str, model: &str, api_key: &str, allow_remote: bool) -> Result<ModelSetup, ApiError> {
+        let body = serde_json::json!({
+            "base_url": base_url, "model": model, "api_key": api_key, "allow_remote": allow_remote,
+        });
+        read_json(self.slow_agent.put(&self.url("/v1/model")).send_json(&body))
+    }
+
+    pub fn reset_model(&self) -> Result<ModelSetup, ApiError> {
+        read_json(self.slow_agent.delete(&self.url("/v1/model")).call())
     }
 
     pub fn warm(&self) -> Result<Value, ApiError> {
