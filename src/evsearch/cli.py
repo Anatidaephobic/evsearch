@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -601,6 +602,17 @@ def _cmd_index(args: argparse.Namespace) -> int:
 def _default_db() -> Path:
     """The v0.2 index of the model picked now."""
     return default_db_path(DEFAULT_DB_V2_PATH)
+
+
+def _index_meta(db_path: Path) -> dict[str, str]:
+    """What an index says it was built with, read without creating or changing anything."""
+    if not db_path.is_file():
+        return {}
+    try:
+        with contextlib.closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=5.0)) as conn:
+            return dict(conn.execute("SELECT key, value FROM meta").fetchall())
+    except sqlite3.Error:
+        return {}  # Watch opens it next and says what is wrong with it.
 
 
 def _index_dim(asked: Optional[int], model_id: str, meta: dict[str, str]) -> int:
@@ -1348,10 +1360,8 @@ def _cmd_watch(args: argparse.Namespace) -> int:
             print(f"Watch runs at {applied.how}; it pauses while other programs keep the CPU busy.",
                   file=sys.stderr)
 
-    meta: dict[str, str] = {}
-    if db_path.is_file():
-        with StoreV2(db_path) as store:
-            meta = store.get_meta()
+    # A dry run leaves the configured index alone, so it only reads what was asked for.
+    meta = {} if args.dry_run else _index_meta(db_path)
     model_id = resolve_model_id(args.model or meta.get("model_id") or default_model_id())
     dim = _index_dim(args.dim, model_id, meta)
     config = WatchConfig(
