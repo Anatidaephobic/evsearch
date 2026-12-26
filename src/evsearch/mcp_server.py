@@ -14,6 +14,7 @@ from typing import Any, Callable, Optional, TextIO
 import numpy as np
 
 from .ranking_v2 import default_min_z, search_v2
+from .own_model import engine_for, is_own
 from .store_v2 import DEFAULT_DB_V2_PATH, StoreV2
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
@@ -111,6 +112,8 @@ _TOOLS_SPEC: tuple[dict[str, Any], ...] = (
 
 
 def _default_engine_factory(model_id: Optional[str]) -> Any:
+    if is_own(model_id):
+        return engine_for(model_id)
     from .engine import EmbeddingEngine
 
     return EmbeddingEngine(model_id=model_id, mode="text")

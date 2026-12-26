@@ -72,6 +72,8 @@ pub struct TextInput {
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
     text_size: Pixels,
+    /// Shows dots instead of the text, for a key.
+    masked: bool,
 }
 
 impl EventEmitter<Changed> for TextInput {}
@@ -89,7 +91,13 @@ impl TextInput {
             last_bounds: None,
             is_selecting: false,
             text_size: px(14.),
+            masked: false,
         }
+    }
+
+    pub fn masked(mut self) -> Self {
+        self.masked = true;
+        self
     }
 
     pub fn with_text_size(mut self, size: Pixels) -> Self {
@@ -213,6 +221,9 @@ impl TextInput {
     /// Copies the selection. Returns false when nothing is selected, so the caller can copy
     /// something else (the launcher copies the selected result's path).
     pub fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.masked {
+            return false; // A key never goes to the clipboard from here.
+        }
         if self.selected_range.is_empty() {
             return false;
         }
@@ -254,7 +265,8 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        let index = line.closest_index_for_x(position.x - bounds.left());
+        if self.masked { unmasked_offset(&self.content, index) } else { index }
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -459,6 +471,18 @@ impl EntityInputHandler for TextInput {
     }
 }
 
+const DOT: &str = "•";
+
+/// Where byte `offset` of `content` falls in its dots.
+fn masked_offset(content: &str, offset: usize) -> usize {
+    content[..offset].chars().count() * DOT.len()
+}
+
+/// The byte offset in `content` for a position in its dots.
+fn unmasked_offset(content: &str, dots: usize) -> usize {
+    content.char_indices().map(|(i, _)| i).nth(dots / DOT.len()).unwrap_or(content.len())
+}
+
 struct TextElement {
     input: Entity<TextInput>,
     text_color: Hsla,
@@ -514,8 +538,13 @@ impl Element for TextElement {
         let cursor = input.cursor_offset();
         let style = window.text_style();
 
+        // What is drawn differs from what is held only for a key, where offsets are mapped below.
+        let masked = input.masked;
+        let shown = |offset: usize| if masked { masked_offset(&input.content, offset) } else { offset };
         let (display_text, text_color) = if content.is_empty() {
             (input.placeholder.clone(), self.placeholder_color)
+        } else if masked {
+            (SharedString::from(DOT.repeat(content.chars().count())), self.text_color)
         } else {
             (content, self.text_color)
         };
@@ -528,7 +557,7 @@ impl Element for TextElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = if let Some(marked_range) = input.marked_range.as_ref() {
+        let runs = if let Some(marked_range) = input.marked_range.as_ref().filter(|_| !masked) {
             vec![
                 TextRun { len: marked_range.start, ..run.clone() },
                 TextRun {
@@ -547,7 +576,7 @@ impl Element for TextElement {
 
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line = window.text_system().shape_line(display_text, font_size, &runs, None);
-        let shown_cursor = if input.content.is_empty() { 0 } else { cursor };
+        let shown_cursor = if input.content.is_empty() { 0 } else { shown(cursor) };
         let cursor_pos = if input.content.is_empty() { px(0.) } else { line.x_for_index(shown_cursor) };
         let (selection, cursor) = if selected_range.is_empty() || input.content.is_empty() {
             (
@@ -561,8 +590,8 @@ impl Element for TextElement {
             (
                 Some(fill(
                     Bounds::from_corners(
-                        point(bounds.left() + line.x_for_index(selected_range.start), bounds.top()),
-                        point(bounds.left() + line.x_for_index(selected_range.end), bounds.bottom()),
+                        point(bounds.left() + line.x_for_index(shown(selected_range.start)), bounds.top()),
+                        point(bounds.left() + line.x_for_index(shown(selected_range.end)), bounds.bottom()),
                     ),
                     self.selection_color,
                 )),
@@ -646,5 +675,18 @@ impl Render for TextInput {
 impl Focusable for TextInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_masked_field_maps_offsets_both_ways() {
+        let key = "sk-é1";
+        for (i, _) in key.char_indices().chain([(key.len(), ' ')]) {
+            assert_eq!(unmasked_offset(key, masked_offset(key, i)), i);
+        }
     }
 }

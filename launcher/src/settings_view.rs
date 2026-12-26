@@ -4,18 +4,20 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, ExternalPaths, FocusHandle, Focusable, FontWeight,
+    AnyElement, App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PathPromptOptions, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::api::{
-    ApiError, Background, FolderCount, Health, Job, LeftOut, RerankSetup, Runtime, WatchConfig, WatchStatus,
+    ApiError, Background, FolderCount, Health, Job, LeftOut, ModelSetup, RerankSetup, Runtime, WatchConfig,
+    WatchStatus,
 };
 use crate::hotkey::Shortcut;
 use crate::results;
 use crate::settings::Settings;
 use crate::state::AppState;
+use crate::text_input::{self, TextInput};
 use crate::theme::{Theme, ThemeChoice};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +66,14 @@ pub struct SettingsView {
     rerank_message: Option<String>,
     runtime: Option<Runtime>,
     runtime_message: Option<String>,
+    model: Option<ModelSetup>,
+    model_url: Entity<TextInput>,
+    model_name: Entity<TextInput>,
+    model_key: Entity<TextInput>,
+    model_message: Option<String>,
+    /// The server's warning that text would leave this computer, waiting for a yes.
+    model_consent: Option<String>,
+    model_busy: bool,
     /// A speed check started from this window is going; restart the server after it if needed.
     runtime_started: bool,
     /// This window restarted the server to load what the check picked.
@@ -74,7 +84,11 @@ pub struct SettingsView {
 
 impl SettingsView {
     pub fn new(page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let subscriptions = vec![
+        let field = |placeholder: &'static str, cx: &mut Context<Self>| cx.new(|cx| TextInput::new(placeholder, cx).with_text_size(px(13.)));
+        let model_url = field("http://localhost:11434", cx);
+        let model_name = field("nomic-embed-text", cx);
+        let model_key = cx.new(|cx| TextInput::new("Only for cloud services", cx).with_text_size(px(13.)).masked());
+        let mut subscriptions = vec![
             cx.observe(&AppState::entity(cx), |_, _, cx| cx.notify()),
             cx.observe_global::<Settings>(|_, cx| cx.notify()),
             cx.observe_window_appearance(window, |_, _, cx| {
@@ -85,6 +99,13 @@ impl SettingsView {
             }),
             cx.on_release(|_, cx| crate::window::settings_closed(cx)),
         ];
+        // A yes to sending text is for the address, model and key that were on screen.
+        for input in [&model_url, &model_name, &model_key] {
+            subscriptions.push(cx.subscribe(input, |this, _, _: &text_input::Changed, cx| {
+                this.model_consent = None;
+                cx.notify();
+            }));
+        }
         let mut this = Self {
             page,
             focus: cx.focus_handle(),
@@ -101,6 +122,13 @@ impl SettingsView {
             rerank_message: None,
             runtime: None,
             runtime_message: None,
+            model: None,
+            model_url,
+            model_name,
+            model_key,
+            model_message: None,
+            model_consent: None,
+            model_busy: false,
             runtime_started: false,
             restarting: false,
             _poll: None,
@@ -138,6 +166,9 @@ impl SettingsView {
         if self.page == Page::General {
             self.reload_rerank(cx);
         }
+        if self.page == Page::Engine {
+            self.reload_model(cx);
+        }
         let work = cx
             .background_executor()
             .spawn(async move { (client.watch_status(), client.health(), client.background(), client.runtime()) });
@@ -164,6 +195,156 @@ impl SettingsView {
             });
         })
         .detach();
+    }
+
+    fn reload_model(&mut self, cx: &mut Context<Self>) {
+        let client = AppState::client(cx);
+        let work = cx.background_executor().spawn(async move { client.model_setup() });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(model) = result {
+                    this.model = Some(model);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn connect_model(&mut self, cx: &mut Context<Self>) {
+        let url = self.model_url.read(cx).text().trim().to_string();
+        let name = self.model_name.read(cx).text().trim().to_string();
+        let key = self.model_key.read(cx).text().trim().to_string();
+        if url.is_empty() || name.is_empty() {
+            self.model_message = Some("Fill in the server address and the model name.".into());
+            cx.notify();
+            return;
+        }
+        let allow_remote = self.model_consent.is_some();
+        let client = AppState::client(cx);
+        let work = cx.background_executor().spawn(async move { client.set_model(&url, &name, &key, allow_remote) });
+        self.model_busy = true;
+        self.model_message = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.model_busy = false;
+                match result {
+                    Ok(model) => {
+                        this.model_key.update(cx, |input, cx| input.set_text("", cx));
+                        this.model_consent = None;
+                        this.model_message = model.warning.clone();
+                        this.model = Some(model);
+                        this.reload(cx);
+                    }
+                    Err(ApiError::Status { status: 428, detail }) => this.model_consent = Some(detail),
+                    Err(err) => this.model_message = Some(format!("Couldn't use that model: {err}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn reset_model(&mut self, cx: &mut Context<Self>) {
+        let client = AppState::client(cx);
+        let work = cx.background_executor().spawn(async move { client.reset_model() });
+        self.model_busy = true;
+        self.model_message = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.model_busy = false;
+                match result {
+                    Ok(model) => {
+                        this.model_message = model.warning.clone();
+                        this.model = Some(model);
+                        this.reload(cx);
+                    }
+                    Err(err) => this.model_message = Some(format!("Couldn't switch back: {err}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Picking your own model, on the Advanced page. Hidden until the server has answered,
+    /// which an older one never does.
+    fn model_section(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let model = self.model.as_ref()?;
+        let text = |line: String, color| div().text_color(color).child(line);
+        let field = |label: &str, input: &Entity<TextInput>| {
+            div().flex().items_center().gap(px(12.)).child(div().w(px(110.)).flex_none().child(label.to_string())).child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.panel)
+                    .child(input.clone()),
+            )
+        };
+        let mut section = section_with_tip(
+            "Your own model",
+            "Use a model from Ollama, LM Studio or a cloud service for your text. It gets its own \
+             search index, so build that after switching. Pictures, sound and video aren't indexed \
+             with it, and there are no code or audio tags.",
+            theme,
+        );
+        // Damaged settings come with a warning; going back to the built-in model clears them.
+        if !model.own && model.warning.is_some() && self.model_message.is_none() {
+            section = section.child(text(model.warning.clone().unwrap_or_default(), theme.red)).child(div().flex().child(
+                button("model-clear", "Use the built-in model", false, theme)
+                    .on_click(cx.listener(|this, _, _, cx| this.reset_model(cx))),
+            ));
+        }
+        if model.own {
+            let name = model.model.clone().unwrap_or_default();
+            let host = model.host.clone().unwrap_or_default();
+            let key = if model.has_key { " Its key is in your computer's password store." } else { "" };
+            section = section
+                .child(text(format!("Using {name} at {host}.{key}"), theme.text))
+                .child(text(
+                    if model.local {
+                        "Your text stays on this computer.".into()
+                    } else {
+                        format!("The text of your files and your searches is sent to {host}.")
+                    },
+                    theme.muted,
+                ))
+                .child(div().flex().pt(px(4.)).child(
+                    button("model-reset", "Use the built-in model", false, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.reset_model(cx))),
+                ));
+        }
+        section = section
+            .child(field("Server address", &self.model_url))
+            .child(field("Model name", &self.model_name))
+            .child(field("API key", &self.model_key));
+        if let Some(warning) = self.model_consent.clone() {
+            section = section.child(text(warning, theme.red));
+        }
+        let label = match (self.model_busy, self.model_consent.is_some()) {
+            (true, _) => "Trying the server…",
+            (false, true) => "Send my text there and use it",
+            (false, false) => "Use this model",
+        };
+        section = section.child(div().flex().child(button("model-use", label, true, theme).on_click(cx.listener(
+            |this, _, _, cx| {
+                if !this.model_busy {
+                    this.connect_model(cx);
+                }
+            },
+        ))));
+        Some(section.when_some(self.model_message.clone(), |d, m| d.child(text(m, theme.red))))
     }
 
     fn reload_rerank(&mut self, cx: &mut Context<Self>) {
@@ -1244,7 +1425,11 @@ impl SettingsView {
         let server = AppState::entity(cx).read(cx).server.clone();
         let health_lines: Vec<String> = match &self.health {
             Some(h) => vec![
-                format!("Search model: {}", h.model.clone().unwrap_or_else(|| "–".into())),
+                // The server's own report names the built-in model, whichever one the index uses.
+                match self.model.as_ref().filter(|m| m.own) {
+                    Some(own) => format!("Search model: {} (yours)", own.model.clone().unwrap_or_default()),
+                    None => format!("Search model: {}", h.model.clone().unwrap_or_else(|| "–".into())),
+                },
                 match (h.loaded, h.backend.as_deref().filter(|b| !b.is_empty())) {
                     (true, Some(backend)) => format!("In memory now ({backend})"),
                     (true, None) => "In memory now".into(),
@@ -1258,6 +1443,7 @@ impl SettingsView {
             None => vec![server.describe()],
         };
         let start_server = settings.start_server;
+        let model_section = self.model_section(theme, cx);
         div()
             .flex()
             .flex_col()
@@ -1276,6 +1462,7 @@ impl SettingsView {
                             })),
                     ),
             )
+            .children(model_section)
             .child(
                 section("Running it", theme)
                     .child(setting_row(

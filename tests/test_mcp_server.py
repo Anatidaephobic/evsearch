@@ -402,7 +402,7 @@ def test_cli_mcp_parser_and_subprocess_stdio(tmp_path):
     assert args.idle_timeout == 60
 
     default_args = parser.parse_args(["mcp"])
-    assert default_args.db == str(DEFAULT_DB_V2_PATH)
+    assert default_args.db is None  # The index of the model picked in the launcher.
     assert default_args.idle_timeout == 300
 
     db_path = tmp_path / "subproc.db"

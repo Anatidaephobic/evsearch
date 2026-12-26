@@ -51,6 +51,7 @@ from .store import (
     TEXT_EXTENSIONS,
     VIDEO_EXTENSIONS,
 )
+from .own_model import engine_for, is_own
 from .store_v2 import DEFAULT_DB_V2_PATH, ChunkInput, StoreV2, sqlite_int
 
 _TS_EXTENSIONS: frozenset[str] = frozenset({".ts", ".mts", ".m2ts"})
@@ -944,6 +945,25 @@ class _SlicePaused(Exception):
     pass
 
 
+class _OwnModelEmbedder:
+    """Text embedding through your own model's server. It holds no weights here."""
+
+    def __init__(self, model_id: str) -> None:
+        self._engine = engine_for(model_id)
+
+    def embed_texts(self, texts: Sequence[str], *, dim: int, task: str = "Document") -> np.ndarray:
+        return self._engine.embed_texts(list(texts), task=task, dim=dim)
+
+    def unload(self) -> None:
+        pass
+
+    def resident_weights_bytes(self, phase: str) -> int:
+        return 0
+
+    def parity_versions(self) -> tuple[str, dict[str, str]]:
+        return "own", {}
+
+
 def run_watch_slice(
     config: WatchConfig,
     *,
@@ -970,7 +990,11 @@ def run_watch_slice(
         _extract_file_text, iwork_timeout=min(10.0, config.extraction_timeout_seconds),
     )
     gate = gpu_gate if gpu_gate is not None else InteractiveGPUGate(default_interactive_lock_path())
-    active_embedder = embedder or _MLXPhaseEmbedder(config.model_id)
+    # Your own model reads text only: pictures and sound are left out of its index.
+    text_only = is_own(config.model_id)
+    active_embedder = embedder or (
+        _OwnModelEmbedder(config.model_id) if text_only else _MLXPhaseEmbedder(config.model_id)
+    )
 
     budget_sec = _slice_budget(config)
     deadline = clock() + budget_sec if budget_sec else None
@@ -988,7 +1012,7 @@ def run_watch_slice(
     hashes: dict[Path, str] = {}
     # Sound needs the ffmpeg programs (an injected decoder, as in tests, doesn't). Without them,
     # audio waits: it is neither set aside nor marked done.
-    audio_missing = [] if audio_decoder is not None else missing_audio_tools()
+    audio_missing = [] if audio_decoder is not None or text_only else missing_audio_tools()
     audio_waiting: set[Path] = set()
     if audio_missing:
         stats.missing_audio_tools = audio_missing
@@ -1345,7 +1369,8 @@ def run_watch_slice(
             for page_idx in range(start_page, count):
                 page = _extract(item.path, helper.extract_pdf_page, page_idx + 1)
                 route = media_v2.route_pdf_page(
-                    page.text, page_number=page.page_number, has_visual_layout=page.has_visual_layout,
+                    page.text, page_number=page.page_number,
+                    has_visual_layout=page.has_visual_layout and not text_only,
                 )
                 if phase == "vision":
                     yield page_idx, partial(_pdf_vision, item, route) if route.route != "text" else None
@@ -1617,6 +1642,14 @@ def run_watch_slice(
         return work.phases
 
     def _phases_for(item: DiscoveredFile) -> tuple[str, ...]:
+        if text_only:
+            if item.kind == "video":
+                return ("text",) if item.sidecars else ()  # Its subtitles are text.
+            if item.kind in {"image", "screenshot", "audio"}:
+                return ()
+            if item.kind == "pdf":
+                return ("text",) if helper is not None else ()
+            return ("text",)
         if item.kind == "pdf":
             return ("text", "vision") if helper is not None else ()
         if item.kind == "video":
@@ -1831,7 +1864,8 @@ def run_watch_slice(
                 directory = store.get_directory(item.dir_id)
                 if directory is not None and directory.chunk_key is None:
                     dirs[item.dir_id] = item, directory
-        gists = list(islice(_gist_jobs(items), gists_left)) if sets_scale else []
+        # A folder's picture summary needs the built-in model.
+        gists = list(islice(_gist_jobs(items), gists_left)) if sets_scale and not text_only else []
 
         def file_work(phase: str) -> list[_FileProgress]:
             return [

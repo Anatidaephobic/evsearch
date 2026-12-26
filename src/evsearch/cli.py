@@ -32,6 +32,7 @@ from .engine import (
     resolve_model_id,
 )
 from .store import DEFAULT_DB_PATH, VectorStore, discover_files, file_sha256
+from .own_model import default_db_path, default_model_id, engine_for, is_own, load_choice
 from .store_v2 import DEFAULT_DB_V2_PATH, VALID_CENTERING_BUCKETS, StoreV2
 
 
@@ -235,7 +236,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
 
     if args.db is None:
         index_stats = _index_stats(DEFAULT_DB_PATH.resolve())
-        index_v2_stats = _index_stats(DEFAULT_DB_V2_PATH.resolve())
+        index_v2_stats = _index_stats(_default_db().resolve())
     else:
         index_stats = _index_stats(Path(args.db).expanduser().resolve())
         index_v2_stats = index_stats if index_stats and "schema_version" in index_stats else None
@@ -477,7 +478,7 @@ def _cmd_similarity(args: argparse.Namespace) -> int:
 
 
 def _cmd_index(args: argparse.Namespace) -> int:
-    default_db = DEFAULT_DB_V2_PATH if args.deep else DEFAULT_DB_PATH
+    default_db = _default_db() if args.deep else DEFAULT_DB_PATH
     db_path = Path(args.db or default_db).expanduser().resolve()
     version = _index_version(db_path)
     if args.deep:
@@ -597,6 +598,23 @@ def _cmd_index(args: argparse.Namespace) -> int:
         return 0 if not errors else 1
 
 
+def _default_db() -> Path:
+    """The v0.2 index of the model picked now."""
+    return default_db_path(DEFAULT_DB_V2_PATH)
+
+
+def _index_dim(asked: Optional[int], model_id: str, meta: dict[str, str]) -> int:
+    """The vector length to index with: what was asked, else the index's own, else the model's."""
+    if is_own(model_id):
+        choice = load_choice()
+        native = choice.dim if choice and choice.model_id == model_id else None
+        return asked if asked is not None else int(meta.get("dim") or native or 0)
+    dim = asked if asked is not None else int(meta.get("dim", "256"))
+    if not 0 < dim <= NATIVE_DIM:
+        raise ValueError(f"--dim must be between 1 and {NATIVE_DIM}.")
+    return dim
+
+
 def _cmd_index_deep(args: argparse.Namespace, db_path: Path, *, existing: bool) -> int:
     from dataclasses import asdict
 
@@ -620,15 +638,14 @@ def _cmd_index_deep(args: argparse.Namespace, db_path: Path, *, existing: bool) 
     if existing:
         with StoreV2(db_path) as store:
             meta = store.get_meta()
-    dim = args.dim if args.dim is not None else int(meta.get("dim", "256"))
-    if not 0 < dim <= NATIVE_DIM:
-        raise ValueError(f"--dim must be between 1 and {NATIVE_DIM}.")
+    model_id = resolve_model_id(args.model or meta.get("model_id") or default_model_id())
+    dim = _index_dim(args.dim, model_id, meta)
     config = WatchConfig(
         roots=roots,
         db_path=db_path,
         state_dir=db_path.with_name(f"{db_path.name}.watch-state"),
         scope=args.scope or "personal",
-        model_id=resolve_model_id(args.model or meta.get("model_id")),
+        model_id=model_id,
         dim=dim,
         max_minutes=0,  # A foreground request is not limited to a scheduled watch slice.
         allow_on_battery=True,
@@ -657,7 +674,7 @@ def _embed_search_query(
     dim: int,
     hybrid: bool = False,
 ) -> np.ndarray:
-    engine = EmbeddingEngine(model_id=model_id)
+    engine = engine_for(model_id) if is_own(model_id) else EmbeddingEngine(model_id=model_id)
     try:
         if not (args.image or args.audio or args.video):
             return engine.embed_texts([query_text or ""], task=args.task or "SearchQuery", dim=dim)[0]
@@ -684,7 +701,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
     if args.db is not None:
         db_path = Path(args.db).expanduser().resolve()
     else:
-        v2_path = DEFAULT_DB_V2_PATH.resolve()
+        v2_path = _default_db().resolve()
         db_path = v2_path if needs_v2 or v2_path.exists() else DEFAULT_DB_PATH.resolve()
     version = _index_version(db_path)
     if version is None:
@@ -906,7 +923,7 @@ def _cmd_search_v2(args: argparse.Namespace, db_path: Path, query_text: Optional
 
 
 def _cmd_context(args: argparse.Namespace) -> int:
-    db_path = Path(args.db).expanduser().resolve()
+    db_path = Path(args.db or _default_db()).expanduser().resolve()
     version = _index_version(db_path)
     if version == 1:
         raise ValueError(f"Context annotations require a v0.2 index; use a different --db than {db_path}.")
@@ -1101,7 +1118,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         preload=args.preload,
         idle_timeout=args.idle_timeout,
         auto_upgrade=not args.strict_mode,
-        db_path=Path(args.db),
+        db_path=Path(args.db) if args.db else None,
         watch_state_dir=Path(args.state_dir),
         watch_config_path=Path(args.watch_config) if args.watch_config else None,
         allowed_hosts=LOOPBACK_HOSTS if loopback else None,
@@ -1140,7 +1157,7 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     from .mcp_server import EvsearchMCPServer
 
     server = EvsearchMCPServer(
-        db_path=args.db,
+        db_path=args.db or _default_db(),
         model_id=args.model,
         dim=args.dim,
         idle_timeout=args.idle_timeout,
@@ -1242,7 +1259,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
     deny = tuple(dict.fromkeys((*(saved.deny if saved else ()), *cli_deny)))
     # A scheduled command that reads --config picks up the saved folders on every run.
     setup_roots = list(explicit_roots) if explicit_roots or saved else list(roots)
-    db_path = Path(args.db).expanduser().resolve()
+    db_path = Path(args.db or _default_db()).expanduser().resolve()
     state_dir = Path(args.state_dir).expanduser().resolve()
 
     if args.setup and sys.platform == "win32":
@@ -1331,13 +1348,19 @@ def _cmd_watch(args: argparse.Namespace) -> int:
             print(f"Watch runs at {applied.how}; it pauses while other programs keep the CPU busy.",
                   file=sys.stderr)
 
+    meta: dict[str, str] = {}
+    if db_path.is_file():
+        with StoreV2(db_path) as store:
+            meta = store.get_meta()
+    model_id = resolve_model_id(args.model or meta.get("model_id") or default_model_id())
+    dim = _index_dim(args.dim, model_id, meta)
     config = WatchConfig(
         roots=roots,
         db_path=db_path,
         state_dir=state_dir,
         scope=scope,
-        model_id=resolve_model_id(args.model),
-        dim=int(args.dim),
+        model_id=model_id,
+        dim=dim,
         max_minutes=max_minutes,
         pause_when_busy=True if pause_when_busy is None else pause_when_busy,
         priority=priority_words,
@@ -1565,7 +1588,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # context
     p_context = sub.add_parser("context", help="Manage v0.2 path-prefix annotations.")
-    p_context.add_argument("--db", default=str(DEFAULT_DB_V2_PATH), help=f"SQLite index path (default: {DEFAULT_DB_V2_PATH}).")
+    p_context.add_argument("--db", default=None, help=f"SQLite index path (default: {DEFAULT_DB_V2_PATH}).")
     context_sub = p_context.add_subparsers(dest="context_command", required=True)
     p_add = context_sub.add_parser("add", help="Add or update a path annotation.")
     p_add.add_argument("path", help="Path prefix to annotate (usually a directory).")
@@ -1634,7 +1657,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_srv.add_argument("--idle-timeout", type=int, default=300, help="Seconds of inactivity before unloading weights from RAM (0=never). Default: 300.")
     p_srv.add_argument("--strict-mode", action="store_true", help="Disable automatic modality tower upgrade.")
     p_srv.add_argument("--log-level", default="info")
-    p_srv.add_argument("--db", default=str(DEFAULT_DB_V2_PATH), help=f"v0.2 index for search and Watch (default: {DEFAULT_DB_V2_PATH}).")
+    p_srv.add_argument("--db", default=None, help=f"v0.2 index for search and Watch (default: {DEFAULT_DB_V2_PATH}).")
     p_srv.add_argument("--state-dir", default=str(Path.home() / ".local" / "share" / "evsearch" / "watch_state"),
                        help="Watch quarantine and extraction journal directory, for runs started by the server.")
     p_srv.add_argument("--watch-config", default=None, metavar="PATH",
@@ -1647,7 +1670,7 @@ def build_parser() -> argparse.ArgumentParser:
     # mcp
     p_mcp = sub.add_parser("mcp", help="Start a read-only stdio MCP server (search, get_context) over the v0.2 store.")
     _add_dtype_arg(p_mcp)
-    p_mcp.add_argument("--db", default=str(DEFAULT_DB_V2_PATH), help=f"v0.2 SQLite index path (default: {DEFAULT_DB_V2_PATH}).")
+    p_mcp.add_argument("--db", default=None, help=f"v0.2 SQLite index path (default: {DEFAULT_DB_V2_PATH}).")
     p_mcp.add_argument("--model", default=None, help="Override model ID (defaults to index metadata or default model).")
     p_mcp.add_argument("--dim", type=int, default=None, help="Override dim (defaults to index metadata or native dim).")
     p_mcp.add_argument("--idle-timeout", type=int, default=300, help="Seconds of inactivity before unloading weights from RAM (0=never). Default: 300.")
@@ -1659,12 +1682,12 @@ def build_parser() -> argparse.ArgumentParser:
     _add_dtype_arg(p_watch)
     p_watch.add_argument("paths", nargs="*", default=[],
                          help="Root directory/directories to scan (default: the saved --config folders, else Documents).")
-    p_watch.add_argument("--db", default=str(DEFAULT_DB_V2_PATH), help=f"v0.2 SQLite index path (default: {DEFAULT_DB_V2_PATH}).")
+    p_watch.add_argument("--db", default=None, help=f"v0.2 SQLite index path (default: {DEFAULT_DB_V2_PATH}).")
     p_watch.add_argument("--state-dir", default=str(default_watch_state), help="Quarantine & extraction journal directory.")
     p_watch.add_argument("--scope", choices=["personal", "code"], default=None,
                          help="Indexing scope (default: the saved --config scope, else personal).")
-    p_watch.add_argument("--model", default=DEFAULT_MODEL_ID, help=f"HF model ID or alias. Default: {DEFAULT_MODEL_ID}")
-    p_watch.add_argument("--dim", type=int, default=256, help="Matryoshka embedding dimension (default: 256).")
+    p_watch.add_argument("--model", default=None, help=f"HF model ID or alias. Default: the index's, else {DEFAULT_MODEL_ID}")
+    p_watch.add_argument("--dim", type=int, default=None, help="Matryoshka embedding dimension (default: the index's, else 256).")
     p_watch.add_argument(
         "--max-minutes", type=float, default=None,
         help="Wall-clock cap for this run, CPU waits included (default: the saved --config value, else 10.0). "

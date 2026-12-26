@@ -77,6 +77,20 @@ evsearch search "binary search implementation" --scope code
 
 With the [rerank model](#rerank-a-shortlist) set up, the text results among the best 20 are read again next to your words and put in a better order.
 
+## Use your own model or key
+
+In the search window, open **Settings → Advanced → Your own model** and give the address of a server that speaks the OpenAI embeddings API, and the model's name:
+
+- **On your computer:** Ollama (`http://localhost:11434`, such as `nomic-embed-text`) or LM Studio (`http://localhost:1234`).
+- **A cloud service:** its address (such as `https://api.openai.com/v1`), the model's name and your API key. **The text of your files and your searches is then sent to that service**, which may charge you for it. The window asks before it sends anything.
+
+Then build the index on the **Folders** page. After that the search window, `evsearch search`, Watch and the MCP server use your model.
+
+- **Text only:** documents, code, PDFs with text and video subtitles are indexed. Pictures, sound and scanned pages aren't, and there are no code or audio tags. Those need the built-in model.
+- **Its own index:** each model has a separate index file, because vectors from different models can't be compared. Switching back to the built-in model brings its index back as you left it.
+- **Your key** is kept in your computer's password store (Windows Credential Manager, macOS Keychain or the Linux Secret Service), never in a settings file, and is only sent over https, or to a server on your own computer. Switching back to the built-in model removes it.
+- `POST /v1/embeddings` and the other model routes still answer with the built-in model, so other apps can't spend your key.
+
 ## Use it from other apps
 
 On Windows, the server listens on a private pipe that only your account can open, so other accounts on the PC can't search your files. The search window uses that pipe. To let other apps in, start it with a network port:
