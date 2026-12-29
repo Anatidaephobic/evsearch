@@ -34,6 +34,24 @@ Then open a new terminal and run `evsearch info`. Run the script again to update
 - **Search window:** on Windows it goes in `%LOCALAPPDATA%\Programs\evsearch` with a Start menu entry. On macOS it goes in `/Applications` (or `~/Applications`). On Linux it goes next to the `evsearch` command with an entry in your app list, and only when you run the script in a desktop session.
 - `EVSEARCH_SKIP_MODEL=1` skips the model download, `EVSEARCH_NO_MODIFY_PATH=1` leaves your `PATH` alone, `EVSEARCH_SKIP_LAUNCHER=1` skips the search window and `EVSEARCH_NO_START=1` installs it without opening it.
 
+### Or download the app, without Python
+
+Each [release](https://github.com/Anatidaephobic/evsearch/releases) also has evsearch as a ready-made app: the search window with its engine compiled in, so there's no Python, uv or script to run. It's a download of about 300 to 350 MB.
+
+| System | File | Then |
+| --- | --- | --- |
+| Windows | `evsearch-windows-x86_64.zip` | Unzip it and open `evsearch-launcher.exe`. |
+| macOS (Apple Silicon) | `evsearch-macos-arm64.zip` | Unzip it, move `evsearch.app` to Applications, then open it (see below). |
+| Linux | `evsearch-linux-x86_64.tar.gz` | Unpack it and run `evsearch/evsearch-launcher`. |
+
+- The model and, on Windows and Linux, llama.cpp download the first time they're needed.
+- Audio and video files need [ffmpeg](https://ffmpeg.org), as with the script.
+- It has no PyTorch. If PyTorch would be much faster on your graphics card, use the install script.
+- The `evsearch` command is `engine/evsearch` inside the download (on macOS, `evsearch.app/Contents/Resources/engine/evsearch`).
+- Keep the app where it is once you turn on background updates, because the scheduled run remembers its path.
+- To update, download the new release and replace the folder or app. Your index stays.
+- The app isn't signed with a publisher certificate. Windows may warn about an unknown publisher (More info, then Run anyway). macOS may refuse to open it or its engine after a browser download; `xattr -dr com.apple.quarantine /Applications/evsearch.app` removes the download mark that causes it.
+
 ### Install by hand
 
 You need Python 3.11 to 3.13, [uv](https://docs.astral.sh/uv/), and ffmpeg for audio and video.

@@ -19,6 +19,7 @@ from typing import Any
 from xml.sax.saxutils import escape
 
 from . import fs_guards
+from ._compiled import compiled_executable
 from .macos_helper import SystemTelemetry
 
 DEFAULT_TASK_NAME = "evsearch-watch"
@@ -266,7 +267,7 @@ def build_setup_plan(
         watch_paths = (documents_dir(),)
     roots = [str(Path(path).expanduser().absolute()) for path in watch_paths]
     # Task Scheduler does not inherit a virtualenv's PATH; pin the console script.
-    found = shutil.which("evsearch")
+    found = compiled_executable() or shutil.which("evsearch")
     evsearch = str(Path(found).absolute()) if found else str(Path(sys.executable).with_name("evsearch.exe"))
     watch_args = [evsearch, "watch", "--db", str(db), *rule_args, "--", *roots]
     xml = render_task_xml(watch_args=watch_args)

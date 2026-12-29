@@ -29,6 +29,8 @@ from typing import Any, Optional
 
 import numpy as np
 
+from ._compiled import compiled_executable
+
 CHOICE_VERSION = 1
 KINDS = ("text", "image", "audio")
 # Similarity floor per kind. For audio it only warns: every llama.cpp build scores about
@@ -542,7 +544,7 @@ def tune(*, if_needed: bool = False, quiet: bool = False) -> dict[str, Any]:
         reason = (f"PyTorch indexes this library {gain:.0%} faster" if runtime == "torch" and gain is not None
                   else "PyTorch isn't enough faster here" if torch_entry.get("passed")
                   else "PyTorch didn't pass the accuracy check here")
-    elif torch_entry is not None and gain is not None and gain >= PYTORCH_MIN_GAIN:
+    elif torch_entry is not None and gain is not None and gain >= PYTORCH_MIN_GAIN and not compiled_executable():
         offer = {"pytorch": True, "torch": torch_entry["torch"], "gain_percent": round(100 * gain),
                  "download_gb": PYTORCH_DOWNLOAD_GB}
         reason = f"PyTorch would index this library about {gain:.0%} faster on a {torch_entry['card']}"

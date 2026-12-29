@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from . import fs_guards
+from ._compiled import compiled_executable
 from .macos_helper import SystemTelemetry
 
 DEFAULT_UNIT_NAME = "evsearch-watch"
@@ -416,7 +417,7 @@ def build_setup_plan(
         watch_paths = (documents_dir(env),)
     roots = [str(Path(path).expanduser().absolute()) for path in watch_paths]
     # A user unit does not inherit the shell's PATH or virtualenv; pin the console script.
-    found = shutil.which("evsearch")
+    found = compiled_executable() or shutil.which("evsearch")
     evsearch = str(Path(found).absolute()) if found else str(Path(sys.executable).with_name("evsearch"))
     carried = _carried_environment(env)
     watch_args = [evsearch, "watch", "--db", str(db), *rule_args, "--", *roots]

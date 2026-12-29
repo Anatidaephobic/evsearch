@@ -1,10 +1,11 @@
 name: Release
 
-# Builds the search window (launcher/) for Windows, macOS (Apple Silicon) and Linux.
+# Builds the search window (launcher/) for Windows, macOS (Apple Silicon) and Linux, and the app:
+# the search window with the engine compiled in, which needs no Python (packaging/).
 # Pushing a tag such as v0.2.0 publishes these builds as a GitHub release, with a SHA256SUMS.txt
 # file, and install.ps1 and install.sh download them from the newest release.
-# On a pull request that touches the launcher or this file, it only builds and packages, and keeps
-# the packages as workflow artifacts so you can try them before a release.
+# On a pull request that touches the launcher, the engine or this file, it only builds and packages,
+# and keeps the packages as workflow artifacts so you can try them before a release.
 
 on:
   push:
@@ -12,6 +13,10 @@ on:
   pull_request:
     paths:
       - "launcher/**"
+      - "src/**"
+      - "packaging/**"
+      - "pyproject.toml"
+      - "uv.lock"
       - ".github/workflows/release.yml"
   workflow_dispatch:
 
@@ -26,7 +31,7 @@ jobs:
   build:
     name: Build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -34,13 +39,21 @@ jobs:
           - name: Windows
             os: windows-latest
             asset: evsearch-launcher-windows-x86_64.zip
+            app: evsearch-windows-x86_64.zip
+            extra: "[windows-ocr]"
           - name: macOS
             os: macos-latest
             asset: evsearch-launcher-macos-arm64.zip
+            app: evsearch-macos-arm64.zip
+            extra: ""
           # The oldest Ubuntu runner, so the program also runs on distributions with an older glibc.
           - name: Linux
             os: ubuntu-22.04
             asset: evsearch-launcher-linux-x86_64.tar.gz
+            app: evsearch-linux-x86_64.tar.gz
+            extra: "[linux-ocr]"
+    env:
+      PYTHONUTF8: "1"
     defaults:
       run:
         shell: bash
@@ -132,6 +145,92 @@ jobs:
           path: dist/${{ matrix.asset }}
           if-no-files-found: error
 
+      # The app without Python: the engine, compiled, inside the search window's download.
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+
+      # The versions in uv.lock, the ones CI tests, without PyTorch.
+      - name: Install what goes into the engine
+        working-directory: .
+        run: |
+          uv export --frozen --no-hashes --no-emit-project --no-dev --all-extras --no-header \
+            | grep -E '^[A-Za-z0-9]' | grep -vE '^(torch|torchvision|triton|nvidia-|cuda-)' > "$RUNNER_TEMP/constraints.txt"
+          uv venv --python 3.13 "$RUNNER_TEMP/venv"
+          if [ "$RUNNER_OS" = Windows ]; then python="$RUNNER_TEMP/venv/Scripts/python.exe"
+          else python="$RUNNER_TEMP/venv/bin/python"; fi
+          echo "PYTHON=$python" >> "$GITHUB_ENV"
+          uv pip install --python "$python" --constraints "$RUNNER_TEMP/constraints.txt" \
+            ".${{ matrix.extra }}" pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.11
+          # rapidocr asks for the desktop OpenCV next to the headless one evsearch uses. Both are
+          # the same `cv2`, so keep one copy and save about 200 MB.
+          if [ "$RUNNER_OS" != macOS ]; then
+            uv pip uninstall --python "$python" opencv-python opencv-python-headless
+            uv pip install --python "$python" --no-deps --constraints "$RUNNER_TEMP/constraints.txt" \
+              opencv-python-headless
+          fi
+
+      - name: Compile the engine
+        working-directory: .
+        run: '"$PYTHON" packaging/build_engine.py'
+
+      # The search window looks for engine/ beside itself, or in a Mac app's Resources.
+      - name: Put the engine into the app (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: .
+        run: |
+          Expand-Archive dist/${{ matrix.asset }} -DestinationPath dist/app/evsearch
+          Move-Item dist/engine dist/app/evsearch/engine
+
+      - name: Put the engine into the app (macOS)
+        if: runner.os == 'macOS'
+        working-directory: .
+        run: |
+          mkdir -p dist/app
+          ditto -x -k "dist/${{ matrix.asset }}" dist/app
+          ditto dist/engine dist/app/evsearch.app/Contents/Resources/engine
+          codesign --force --sign - dist/app/evsearch.app
+          codesign --verify --strict dist/app/evsearch.app
+
+      - name: Put the engine into the app (Linux)
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          mkdir -p dist/app/evsearch
+          tar -xzf "dist/${{ matrix.asset }}" -C dist/app/evsearch
+          mv dist/engine dist/app/evsearch/engine
+
+      # From where it ends up, so a broken move or signature shows here.
+      - name: Drive the compiled engine
+        working-directory: .
+        run: |
+          case "$RUNNER_OS" in
+            Windows) engine=dist/app/evsearch/engine/evsearch.exe ;;
+            macOS) engine=dist/app/evsearch.app/Contents/Resources/engine/evsearch ;;
+            *) engine=dist/app/evsearch/engine/evsearch ;;
+          esac
+          "$PYTHON" packaging/smoke_test.py "$engine"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        working-directory: dist/app
+        run: 7z a -tzip "../${{ matrix.app }}" evsearch
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        working-directory: dist/app
+        run: ditto -c -k --keepParent evsearch.app "../${{ matrix.app }}"
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        working-directory: dist/app
+        run: tar -czf "../${{ matrix.app }}" evsearch
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.app }}
+          path: dist/${{ matrix.app }}
+          if-no-files-found: error
+
   release:
     name: Publish the release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -150,14 +249,14 @@ jobs:
       - name: Checksums
         working-directory: dist
         run: |
-          sha256sum evsearch-launcher-* > SHA256SUMS.txt
+          sha256sum evsearch-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       # A signed record that these files were built here from this tag. Check one with
       # `gh attestation verify <file> --repo Anatidaephobic/evsearch`.
       - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
-          subject-path: dist/evsearch-launcher-*
+          subject-path: dist/evsearch-*
 
       - name: Create the release
         env:
