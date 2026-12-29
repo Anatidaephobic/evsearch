@@ -26,7 +26,9 @@ def arguments(platform: str = sys.platform) -> list[str]:
         "--exclude-module", "torch", "--exclude-module", "torchvision",
     ]
     if platform == "darwin":
-        args += ["--collect-all", "mlx", "--collect-all", "mlx_vlm", "--copy-metadata", "mlx-vlm"]
+        args += ["--collect-all", "mlx", "--collect-all", "mlx_vlm", "--copy-metadata", "mlx-vlm",
+                 # mlx-vlm reads sound files with these, imported only once a file is opened.
+                 "--collect-all", "mlx_audio", "--collect-all", "miniaudio", "--hidden-import", "_cffi_backend"]
     else:
         args += ["--collect-data", "rapidocr_onnxruntime"]
     if platform == "win32":
