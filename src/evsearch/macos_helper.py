@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import fs_guards
+from ._compiled import compiled_executable
 
 HELPER_SWIFT_PATH = Path(__file__).with_name("swift") / "EvsearchHelper.swift"
 DEFAULT_HELPER_APP = Path.home() / "Applications" / "EvsearchHelper.app"
@@ -184,7 +185,7 @@ def build_setup_plan(
     roots = [str(_absolute(path)) for path in watch_paths]
     checked = roots if preflight_paths is None else [str(_absolute(path)) for path in preflight_paths]
     # launchd does not inherit the interactive shell's PATH.
-    evsearch = _absolute(shutil.which("evsearch") or Path.home() / ".local/bin/evsearch")
+    evsearch = _absolute(compiled_executable() or shutil.which("evsearch") or Path.home() / ".local/bin/evsearch")
     watch_args = [evsearch, "watch", "--db", db, *map(str, rule_args), "--", *roots]
     launchd = render_launchd_plist(helper_executable=helper, watch_args=watch_args)
     catch_up = render_catch_up_plist(helper_executable=helper, watch_args=watch_args)

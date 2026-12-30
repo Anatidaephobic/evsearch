@@ -49,13 +49,30 @@ fn exe_name() -> &'static str {
     if cfg!(windows) { "evsearch.exe" } else { "evsearch" }
 }
 
-/// Where to look for `evsearch`: the path in Settings, then PATH, then the usual install folders
-/// (apps opened from the Dock or Start menu don't get the shell's PATH).
+/// The engine that came with the app, in the download that needs no Python: `engine/` beside this
+/// program, or in the Resources of a Mac app.
+fn bundled_evsearch(app: &Path) -> Option<PathBuf> {
+    let dir = app.parent()?;
+    let mut engines = vec![dir.join("engine")];
+    if cfg!(target_os = "macos")
+        && let Some(contents) = dir.parent()
+    {
+        engines.push(contents.join("Resources").join("engine"));
+    }
+    engines.into_iter().map(|d| d.join(exe_name())).find(|p| p.is_file())
+}
+
+/// Where to look for `evsearch`: the path in Settings, then the engine that came with the app, then
+/// PATH, then the usual install folders (apps opened from the Dock or Start menu don't get the
+/// shell's PATH).
 pub fn find_evsearch(configured: &str) -> Option<PathBuf> {
     let configured = configured.trim();
     if !configured.is_empty() {
         let path = PathBuf::from(configured);
         return path.is_file().then_some(path);
+    }
+    if let Some(bundled) = std::env::current_exe().ok().and_then(|app| bundled_evsearch(&app)) {
+        return Some(bundled);
     }
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     if let Some(home) = dirs::home_dir() {
@@ -197,6 +214,17 @@ mod tests {
         assert_eq!(local_port("http://localhost"), Some(80));
         assert_eq!(local_port("http://192.168.1.4:8174"), None);
         assert_eq!(local_port("https://127.0.0.1:8174"), None);
+    }
+
+    #[test]
+    fn finds_the_engine_that_came_with_the_app() {
+        let dir = std::env::temp_dir().join(format!("evsearch-bundled-{}", std::process::id()));
+        let app = dir.join("evsearch-launcher");
+        assert_eq!(bundled_evsearch(&app), None);
+        std::fs::create_dir_all(dir.join("engine")).unwrap();
+        std::fs::write(dir.join("engine").join(exe_name()), "").unwrap();
+        assert_eq!(bundled_evsearch(&app), Some(dir.join("engine").join(exe_name())));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
