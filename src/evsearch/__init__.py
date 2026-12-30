@@ -1,5 +1,14 @@
 """Public SDK for EmbeddingGemma 2 on Apple Silicon (MLX)."""
 
+import os
+
+# evsearch sends no usage data. The Hugging Face libraries report some unless told not to,
+# and they read these when first imported, so this has to come before every other import.
+# HF_HUB_DISABLE_TELEMETRY covers huggingface_hub, transformers and hf_xet (the file
+# transfer library); HF_XET_TELEMETRY_ENABLED is hf_xet's own switch.
+os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+os.environ["HF_XET_TELEMETRY_ENABLED"] = "0"
+
 from .audio_probe import (
     DEFAULT_PROBE_PATH,
     SILENCE_RMS_THRESHOLD,
