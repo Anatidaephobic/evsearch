@@ -828,7 +828,7 @@ impl Render for Tip {
     }
 }
 
-fn button(id: impl Into<SharedString>, label: impl Into<SharedString>, primary: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn button(id: impl Into<SharedString>, label: impl Into<SharedString>, primary: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
     let label: SharedString = label.into();
     div()
         .id(id.into())
@@ -842,7 +842,7 @@ fn button(id: impl Into<SharedString>, label: impl Into<SharedString>, primary: 
         .child(label)
 }
 
-fn toggle(id: impl Into<SharedString>, on: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn toggle(id: impl Into<SharedString>, on: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id.into())
         .w(px(36.))
@@ -930,6 +930,18 @@ impl SettingsView {
             .pt(px(6.))
             .text_color(theme.muted)
             .child("evsearch searches inside the files in the folders you choose. Everything stays on this computer.");
+        let problems = AppState::entity(cx).read(cx).setup_problems.clone();
+        let intro = div()
+            .flex()
+            .flex_col()
+            .child(intro)
+            .children(problems.into_iter().map(|p| div().pt(px(6.)).text_color(theme.red).child(p)))
+            .child(
+                div().flex().pt(px(8.)).child(
+                    button("show-tour", "Show the tour again", false, theme)
+                        .on_click(cx.listener(|_, _, _, cx| crate::window::open_onboarding(cx))),
+                ),
+            );
         let status = match &self.status {
             Load::Ready(status) => status,
             Load::Loading | Load::Failed(_) => {
@@ -1519,7 +1531,7 @@ fn set_include(config: &mut WatchConfig, what: &str, on: bool) {
 }
 
 /// 0 (no limit) → 5 → 10 → 15 → 20 → 30 → 45 → 60.
-fn step_minutes(current: f64, up: bool) -> f64 {
+pub(crate) fn step_minutes(current: f64, up: bool) -> f64 {
     const STEPS: [f64; 8] = [0., 5., 10., 15., 20., 30., 45., 60.];
     let i = STEPS.iter().position(|s| (*s - current).abs() < 0.5).unwrap_or_else(|| {
         STEPS.iter().position(|s| *s > current).unwrap_or(STEPS.len() - 1)

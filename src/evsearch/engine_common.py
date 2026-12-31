@@ -55,8 +55,13 @@ def select_backend(env: Optional[str] = None) -> Backend:
     apple_silicon = sys.platform == "darwin" and platform.machine() == "arm64"
     if apple_silicon and _available("mlx"):
         return "mlx"
-    from .runtime_pick import load_choice
+    from .runtime_pick import load_choice, load_pick
 
+    picked = load_pick()
+    if picked == "torch" and _available("torch"):
+        return "torch"
+    if picked in ("llama-gpu", "llama-cpu") and _llama_supported():
+        return "llama"
     saved = (load_choice() or {}).get("runtime")
     if saved == "torch" and _available("torch"):
         return "torch"

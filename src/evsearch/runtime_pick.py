@@ -91,10 +91,45 @@ def save_choice(choice: dict[str, Any]) -> Path:
     return path
 
 
+# An engine picked by hand (in the app's setup). Kept beside the check's own result, so a later
+# check doesn't undo it.
+ENGINES = {"llama-gpu": "llama.cpp on the graphics card", "llama-cpu": "llama.cpp on the processor",
+           "torch": "PyTorch"}
+
+
+def pick_path() -> Path:
+    from .llama_runtime import data_dir
+
+    return data_dir() / "engine.json"
+
+
+def load_pick() -> Optional[str]:
+    try:
+        engine = json.loads(pick_path().read_text(encoding="utf-8")).get("engine")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return engine if engine in ENGINES else None
+
+
+def save_pick(engine: Optional[str]) -> None:
+    """Remember a hand pick, or forget it (None) and go back to what the check picked."""
+    from .watch_settings import atomic_write_json
+
+    if engine is None:
+        pick_path().unlink(missing_ok=True)
+        return
+    if engine not in ENGINES:
+        raise ValueError(f"engine must be one of: {', '.join(ENGINES)}")
+    pick_path().parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(pick_path(), {"engine": engine})
+
+
 def describe_choice(choice: Optional[dict[str, Any]] = None) -> str:
     """One line for ``evsearch info`` and Settings, such as "llama.cpp Vulkan Q8_0 on ...: text 46/s"."""
     from .llama_runtime import LLAMA_BUILD
 
+    if choice is None and (picked := load_pick()):
+        return f"{ENGINES[picked]} (picked in setup)"
     choice = choice if choice is not None else load_choice()
     if not choice:
         return f"llama.cpp {LLAMA_BUILD} (not checked on this computer yet)"

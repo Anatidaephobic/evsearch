@@ -1,4 +1,4 @@
-//! Opening, hiding and finding the launcher and settings windows.
+//! Opening, hiding and finding the launcher, settings and tour windows.
 
 use gpui::{
     App, AppContext as _, Bounds, Global, Point, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use crate::launcher::{self, Launcher};
+use crate::onboarding::{self, Onboarding};
 use crate::settings_view::{Page, SettingsView};
 use crate::state::AppState;
 
@@ -18,6 +19,8 @@ struct Windows {
     /// A window is being opened; a second shortcut press shouldn't open another.
     opening_launcher: bool,
     opening_settings: bool,
+    onboarding: Option<WindowHandle<Onboarding>>,
+    opening_onboarding: bool,
 }
 
 impl Global for Windows {}
@@ -139,9 +142,10 @@ fn launcher_kind() -> WindowKind {
 pub fn hide_launcher(window: &mut gpui::Window, cx: &mut App) {
     window.remove_window();
     windows(cx).launcher = None;
-    let settings_open = windows(cx).settings.is_some();
+    let state = windows(cx);
+    let other_window = state.settings.is_some() || state.onboarding.is_some() || state.opening_onboarding;
     // Give focus back to whatever app was in front before.
-    if cfg!(target_os = "macos") && !settings_open {
+    if cfg!(target_os = "macos") && !other_window {
         cx.hide();
     }
 }
@@ -206,4 +210,74 @@ pub fn open_settings(page: Option<Page>, cx: &mut App) {
 /// Called when the settings window closes.
 pub fn settings_closed(cx: &mut App) {
     windows(cx).settings = None;
+}
+
+/// The tour and setup: shown on a first run, and again from Settings.
+pub fn open_onboarding(cx: &mut App) {
+    if let Some(handle) = windows(cx).onboarding {
+        if handle
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                cx.activate(true);
+            })
+            .is_ok()
+        {
+            return;
+        }
+        windows(cx).onboarding = None;
+    }
+    if windows(cx).opening_onboarding {
+        return;
+    }
+    // A first run opens the launcher first; it has nothing to show yet.
+    if let Some(launcher) = windows(cx).launcher.take() {
+        let _ = launcher.update(cx, |_, window, _| window.remove_window());
+    }
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(onboarding::WIDTH), px(onboarding::HEIGHT)),
+            cx,
+        ))),
+        // It looks like the launcher. Unlike it, it stays when you click elsewhere, and it's an
+        // ordinary window, so that a folder picker isn't hidden behind it.
+        titlebar: None,
+        focus: true,
+        show: true,
+        kind: WindowKind::Normal,
+        is_resizable: false,
+        is_minimizable: true,
+        window_background: if cfg!(target_os = "linux") {
+            WindowBackgroundAppearance::Opaque
+        } else {
+            WindowBackgroundAppearance::Blurred
+        },
+        window_decorations: Some(WindowDecorations::Client),
+        app_id: Some("evsearch-launcher".into()),
+        ..Default::default()
+    };
+    windows(cx).opening_onboarding = true;
+    let opening = cx.open_window(options, |window, cx| cx.new(|cx| Onboarding::new(window, cx)));
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| {
+            windows(cx).opening_onboarding = false;
+            match opened {
+                Ok(handle) => {
+                    windows(cx).onboarding = Some(handle);
+                    let _ = handle.update(cx, |_, window, cx| {
+                        window.activate_window();
+                        cx.activate(true);
+                    });
+                }
+                Err(err) => log::error!("couldn't open the tour: {err:#}"),
+            }
+        });
+    })
+    .detach();
+}
+
+/// Called when the tour window closes.
+pub fn onboarding_closed(cx: &mut App) {
+    windows(cx).onboarding = None;
 }
