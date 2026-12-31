@@ -249,6 +249,7 @@ def create_app(
             # Called directly: the server is shutting down, so a short wait here blocks nothing.
             watch_runner.close()
             runtime_check.close()
+            app.state.pytorch_install.close()
             engine.unload()
             reranker.unload()
 
@@ -276,8 +277,16 @@ def create_app(
     ).expanduser().absolute()
     watch_runner = WatchJobRunner()
     app.state.watch_runner = watch_runner
-    runtime_check = RuntimeCheck([*(watch_command_prefix or [sys.executable, "-m", "evsearch.cli"]), "tune", "--json"])
+    tune_command = [*(watch_command_prefix or [sys.executable, "-m", "evsearch.cli"]), "tune", "--json"]
+    runtime_check = RuntimeCheck(tune_command)
     app.state.runtime_check = runtime_check
+    pytorch_install = RuntimeCheck(tune_command)
+    app.state.pytorch_install = pytorch_install
+
+    def engine_busy() -> Optional[str]:
+        if runtime_check.running:
+            return "Wait for the speed check to finish first."
+        return "Wait for PyTorch to be added first." if pytorch_install.running else None
     hosts = None if allowed_hosts is None else frozenset(h.strip("[]").lower() for h in allowed_hosts)
     origins = frozenset(o.rstrip("/").lower() for o in allowed_origins)
 
@@ -384,7 +393,7 @@ def create_app(
         command_prefix=watch_command_prefix,
         # Free this server's weights first: the Watch child loads its own copy.
         before_run=free_models,
-        blocked=lambda: "Wait for the speed check to finish first." if runtime_check.running else None,
+        blocked=engine_busy,
     ))
 
     def switch_index(choice: Any) -> Path:
@@ -398,13 +407,14 @@ def create_app(
         db_path=lambda: app.state.db_path,
         config_path=lambda: app.state.watch_config_path,
         watch_runner=watch_runner,
-        busy=lambda: "Wait for the speed check to finish first." if runtime_check.running else None,
+        busy=engine_busy,
     ))
     app.include_router(build_runtime_router(
         check=runtime_check,
         backend=BACKEND,
         unload=free_models,
         watch_busy=watch_runner.is_running,
+        install=pytorch_install,
     ))
 
     @app.get("/health")
@@ -462,7 +472,7 @@ def create_app(
         seconds. It returns at once, and does nothing while an update or the speed check started here is running.
         """
         loaded = bool(getattr(engine, "is_loaded", False))
-        if not loaded and not watch_runner.is_running() and not runtime_check.running and warming.acquire(blocking=False):
+        if not loaded and not watch_runner.is_running() and not engine_busy() and warming.acquire(blocking=False):
             threading.Thread(target=warm_up, name="evsearch-warm-up", daemon=True).start()
         return {"loaded": loaded}
 

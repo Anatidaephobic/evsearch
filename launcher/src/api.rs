@@ -273,6 +273,45 @@ pub struct Runtime {
     pub error: Option<String>,
     #[serde(default)]
     pub restart_needed: bool,
+    /// The engine in use: "llama-gpu", "llama-cpu" or "torch".
+    #[serde(default)]
+    pub engine: Option<String>,
+    /// What can be picked by hand. Empty from an older server.
+    #[serde(default)]
+    pub engines: Vec<EngineOption>,
+    /// How much faster PyTorch timed here, when it is installed and passed its check.
+    #[serde(default)]
+    pub torch_gain_percent: Option<i64>,
+    #[serde(default)]
+    pub pytorch: PyTorch,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct EngineOption {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub recommended: bool,
+    #[serde(default)]
+    pub installed: bool,
+}
+
+/// Whether PyTorch is here, and whether the app can add it.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct PyTorch {
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default)]
+    pub can_install: bool,
+    #[serde(default)]
+    pub why_not: Option<String>,
+    #[serde(default)]
+    pub installing: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub download_gb: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -544,6 +583,17 @@ impl Client {
 
     pub fn start_runtime_check(&self) -> Result<Runtime, ApiError> {
         read_json(self.agent.post(&self.url("/v1/runtime/check")).send_empty())
+    }
+
+    /// Picks an engine by hand; picking the check's own pick goes back to following it.
+    pub fn set_engine(&self, engine: &str) -> Result<Runtime, ApiError> {
+        let body = serde_json::json!({ "engine": engine });
+        read_json(self.slow_agent.put(&self.url("/v1/runtime/engine")).send_json(&body))
+    }
+
+    /// Starts adding PyTorch to this install; `runtime` says how it is going.
+    pub fn add_pytorch(&self) -> Result<Runtime, ApiError> {
+        read_json(self.slow_agent.post(&self.url("/v1/runtime/pytorch")).send_empty())
     }
 
     pub fn unload(&self) -> Result<Value, ApiError> {

@@ -15,6 +15,8 @@ pub struct AppState {
     pub watch_error: Option<String>,
     /// Whether this run of the app has checked for a first-run setup yet.
     setup_checked: bool,
+    /// What went wrong in the work setup left running after its window closed.
+    pub setup_problems: Vec<String>,
     _poller: Option<Task<()>>,
 }
 
@@ -24,7 +26,7 @@ impl Global for SharedState {}
 impl AppState {
     pub fn init(cx: &mut App) {
         let entity = cx.new(|cx| {
-            let mut state = AppState { server: ServerState::Checking, watch: None, watch_error: None, setup_checked: false, _poller: None };
+            let mut state = AppState { server: ServerState::Checking, watch: None, watch_error: None, setup_checked: false, setup_problems: Vec::new(), _poller: None };
             state._poller = Some(state.start_polling(cx));
             state
         });
@@ -62,7 +64,7 @@ impl AppState {
                         if let Some(needs) = needs_setup {
                             state.setup_checked = true;
                             if needs {
-                                cx.defer(|cx| crate::window::open_settings(Some(crate::settings_view::Page::Setup), cx));
+                                cx.defer(crate::window::open_onboarding);
                             }
                         }
                         match watch {

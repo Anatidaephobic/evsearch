@@ -91,12 +91,13 @@ def resolve_local_model_path(model_id: str) -> Path:
 
 def current_settings() -> dict[str, Any]:
     """Runtime flavor, GPU use and model files from ``runtime.json``, else the defaults."""
-    from .runtime_pick import load_choice
+    from .runtime_pick import load_choice, load_pick
 
     choice = load_choice() or {}
     llama = choice.get("llama") or {}
     files = llama.get("files") or {}
-    flavor = os.environ.get("EVSEARCH_LLAMA_FLAVOR") or llama.get("flavor") or "vulkan"
+    picked = {"llama-gpu": "vulkan", "llama-cpu": "cpu"}.get(load_pick() or "")
+    flavor = os.environ.get("EVSEARCH_LLAMA_FLAVOR") or picked or llama.get("flavor") or "vulkan"
     return {
         "flavor": flavor,
         "gpu": flavor != "cpu",
