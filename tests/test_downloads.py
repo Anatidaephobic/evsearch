@@ -118,3 +118,17 @@ def test_a_librarys_own_download_is_measured_by_its_folder(tmp_path):
     with downloads.reporting(seen.append, threading.Event()), downloads.watching(tmp_path, "Downloading the model"):
         pass
     assert seen == [{"label": "Downloading the model", "done": 5, "total": None}, {}]
+
+
+def test_a_token_is_not_passed_on_to_another_host():
+    import urllib.request
+
+    handler = downloads._Redirects()
+    asked = urllib.request.Request("https://hub.example/m", headers={"authorization": "Bearer x", "range": "bytes=5-"})
+
+    def redirect(to):
+        return handler.redirect_request(asked, None, 302, "Found", {}, to)
+
+    assert not redirect("https://cdn.example/m").has_header("Authorization")
+    assert redirect("https://cdn.example/m").has_header("Range")
+    assert redirect("https://hub.example/other").has_header("Authorization")

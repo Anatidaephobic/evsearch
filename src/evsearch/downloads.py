@@ -17,6 +17,9 @@ import json
 import os
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
@@ -74,11 +77,20 @@ def _check_stop() -> None:
         raise Stopped("The download was stopped.")
 
 
-def _stream(url: str, headers: dict[str, str]) -> Any:
-    from huggingface_hub.utils import get_session
+class _Redirects(urllib.request.HTTPRedirectHandler):
+    """A token meant for one host is not passed on to wherever it redirects to."""
 
-    # httpx drops the Authorization header by itself when a redirect leaves the host.
-    return get_session().stream("GET", url, headers=headers, follow_redirects=True, timeout=60)
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and urllib.parse.urlsplit(newurl).netloc != urllib.parse.urlsplit(req.full_url).netloc:
+            new.remove_header("Authorization")
+        return new
+
+
+def _open(url: str, headers: dict[str, str]) -> Any:
+    # Plain urllib: `hf_file` is the one to mind HF_HUB_OFFLINE, and llama.cpp comes from GitHub,
+    # which that switch doesn't cover.
+    return urllib.request.build_opener(_Redirects).open(urllib.request.Request(url, headers=headers), timeout=60)
 
 
 def fetch(url: str, dest: Path, *, label: str, sha256: Optional[str] = None, size: Optional[int] = None,
@@ -121,21 +133,25 @@ def _fetch_once(url: str, part: Path, *, label: str, size: Optional[int], header
     ask = {**headers, "Accept-Encoding": "identity"}
     if have:
         ask["Range"] = f"bytes={have}-"
-    with _stream(url, ask) as response:
-        if have and response.status_code == 416:  # Nothing left after what we have.
-            if size is None:
-                return
-            part.unlink()
-            return _fetch_once(url, part, label=label, size=size, headers=headers)
-        response.raise_for_status()
-        if have and response.status_code != 206:
+    try:
+        response = _open(url, ask)
+    except urllib.error.HTTPError as exc:
+        if not (have and exc.code == 416):  # 416: nothing left after what we have.
+            raise
+        if size is None:
+            return
+        part.unlink()
+        return _fetch_once(url, part, label=label, size=size, headers=headers)
+    with response:
+        if have and response.status != 206:
             have = 0  # The server sends the whole file again.
         length = response.headers.get("content-length")
         total = size if size is not None else (have + int(length) if length else None)
         done, last = have, 0.0
         report(label, done, total)
         with part.open("ab" if have else "wb") as out:
-            for block in response.iter_raw(_BLOCK):
+            # read1 returns what has arrived, so Stop doesn't wait for a whole block.
+            while block := response.read1(_BLOCK):
                 out.write(block)
                 done += len(block)
                 _check_stop()
@@ -143,6 +159,8 @@ def _fetch_once(url: str, part: Path, *, label: str, size: Optional[int], header
                     last = time.monotonic()
                     report(label, done, total)
         report(label, done, total)
+        if total is not None and done < total:
+            raise OSError(f"Download of {url} ended early; try again to get the rest")
 
 
 def _sha256(path: Path) -> str:
