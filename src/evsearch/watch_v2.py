@@ -477,6 +477,8 @@ class WatchStats:
     ffmpeg_install_hint: str = ""
     held: bool = False
     hold_reason: Optional[str] = None
+    # Someone pressed Stop; what was indexed is saved and the next run carries on.
+    stopped: bool = False
     timed_out_slice: bool = False
     yields_to_interactive: int = 0
     micro_sleeps: int = 0
@@ -977,6 +979,7 @@ def run_watch_slice(
     clock_fn: Optional[Callable[[], float]] = None,
     sleep_fn: Optional[Callable[[float], None]] = None,
     on_cpu_wait: Optional[Callable[[], None]] = None,
+    should_stop: Optional[Callable[[], bool]] = None,
 ) -> WatchStats:
     """Run a resumable watch slice, notifying once per CPU wait via `on_cpu_wait`.
 
@@ -1056,7 +1059,9 @@ def run_watch_slice(
     def _ready(*, wait_for_cpu: bool = True) -> bool:
         """Check readiness, optionally waiting when all in-flight work has been saved."""
         nonlocal active_phase
-        if stats.held or stats.timed_out_slice or _deadline_reached():
+        if should_stop is not None and not stats.stopped and should_stop():
+            stats.stopped = True
+        if stats.held or stats.stopped or stats.timed_out_slice or _deadline_reached():
             return False
         reading, decision = _poll_throttle()
         if decision.cpu_only_hold:
@@ -1905,7 +1910,7 @@ def run_watch_slice(
                             break
                     if _phase_expired():
                         break
-                    if stats.held or stats.timed_out_slice:
+                    if stats.held or stats.stopped or stats.timed_out_slice:
                         return
                 for item, directory in labels:
                     if _phase_expired():
@@ -2106,7 +2111,7 @@ def run_watch_slice(
                     if not _ready():
                         return stats
                     _consume(group, "opening")
-                if stats.held or stats.timed_out_slice:
+                if stats.held or stats.stopped or stats.timed_out_slice:
                     return stats
                 if any(not state.is_exhausted(scan) or state.has_files(scan, stage="opening") for scan in scans):
                     continue

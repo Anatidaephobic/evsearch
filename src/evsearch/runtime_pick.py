@@ -410,6 +410,10 @@ def fingerprint(devices: list[Any]) -> dict[str, Any]:
 def _torch_installed() -> bool:
     from importlib.util import find_spec
 
+    from . import torch_install
+
+    if torch_install.incomplete():
+        return False  # Adding it was cut short, so it may look installed with files missing.
     try:
         return find_spec("torch") is not None
     except (ImportError, ValueError):

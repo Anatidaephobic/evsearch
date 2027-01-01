@@ -162,4 +162,15 @@ def test_the_install_command_only_adds_to_this_python():
     install, check = torch_install.commands("/bin/uv", "/venv/bin/python")
     assert install[:5] == ["/bin/uv", "pip", "install", "--python", "/venv/bin/python"]
     assert "--torch-backend" in install and not {"--upgrade", "--reinstall", "-U"} & set(install)
-    assert check == ["/venv/bin/python", "-c", "import torch, torchvision"]
+    assert check[:2] == ["/venv/bin/python", "-c"] and check[2].startswith("import torch, torchvision")
+
+
+def test_a_pytorch_add_cut_short_is_installed_over_and_not_counted(monkeypatch, tmp_path):
+    monkeypatch.undo()
+    monkeypatch.setenv("EVSEARCH_DATA_DIR", str(tmp_path / "data"))
+    torch_install.mark_started()
+    assert runtime_pick._torch_installed() is False
+    install, _ = torch_install.commands("uv", "python")
+    assert install.count("--reinstall-package") == 2
+    torch_install.mark_done()
+    assert "--reinstall-package" not in torch_install.commands("uv", "python")[0]

@@ -617,9 +617,14 @@ def pinned_revision(model_id: str) -> Optional[str]:
     return MODEL_REVISIONS.get(model_id)
 
 
+def model_cache_dir(model_id: str) -> Path:
+    """Where the Hugging Face cache keeps ``model_id``."""
+    return hf_hub_cache_dir() / ("models--" + model_id.replace("/", "--"))
+
+
 def cached_model_snapshot(model_id: str) -> Optional[Path]:
     """The cached snapshot for ``model_id`` if its config and weights are present, else None."""
-    repo_dir = hf_hub_cache_dir() / ("models--" + model_id.replace("/", "--"))
+    repo_dir = model_cache_dir(model_id)
     ref_main = repo_dir / "refs" / "main"
     try:
         if (pin := pinned_revision(model_id)) is not None:

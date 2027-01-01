@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 
-use crate::api::{Client, WatchSummary};
+use crate::api::{Activity, Client, WatchSummary};
 use crate::server::{self, ServerState};
 use crate::settings::Settings;
 
@@ -17,7 +17,12 @@ pub struct AppState {
     setup_checked: bool,
     /// What went wrong in the work setup left running after its window closed.
     pub setup_problems: Vec<String>,
+    /// Downloads, checks and updates going on or stopped, for the progress bar.
+    pub activity: Vec<Activity>,
+    /// Why the last Stop or Resume didn't work.
+    pub activity_error: Option<String>,
     _poller: Option<Task<()>>,
+    _watcher: Option<Task<()>>,
 }
 
 struct SharedState(Entity<AppState>);
@@ -26,8 +31,11 @@ impl Global for SharedState {}
 impl AppState {
     pub fn init(cx: &mut App) {
         let entity = cx.new(|cx| {
-            let mut state = AppState { server: ServerState::Checking, watch: None, watch_error: None, setup_checked: false, setup_problems: Vec::new(), _poller: None };
+            let mut state = AppState { server: ServerState::Checking, watch: None, watch_error: None, setup_checked: false, setup_problems: Vec::new(),
+                activity: Vec::new(), activity_error: None, _poller: None, _watcher: None,
+            };
             state._poller = Some(state.start_polling(cx));
+            state._watcher = Some(state.watch_activity(cx));
             state
         });
         cx.set_global(SharedState(entity));
@@ -89,6 +97,52 @@ impl AppState {
                 cx.background_executor().timer(Duration::from_secs(wait)).await;
             }
         })
+    }
+
+    /// Keeps the progress bar current: every second while there's something to show.
+    fn watch_activity(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let client = cx.update(|cx| AppState::client(cx));
+                let items = cx
+                    .background_executor()
+                    .spawn(async move { client.activity().map(|a| a.items).unwrap_or_default() })
+                    .await;
+                let busy = !items.is_empty();
+                let shown = this.update(cx, |state, cx| state.show_activity(items, cx)).is_ok();
+                if !shown {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(if busy { 800 } else { 2000 })).await;
+            }
+        })
+    }
+
+    fn show_activity(&mut self, items: Vec<Activity>, cx: &mut Context<Self>) {
+        if self.activity != items {
+            self.activity = items;
+            cx.notify();
+        }
+    }
+
+    /// Stop, resume or dismiss a job from the progress bar.
+    pub fn act_on(id: String, what: &'static str, cx: &mut App) {
+        let entity = AppState::entity(cx);
+        let client = AppState::client(cx);
+        let work = cx.background_executor().spawn(async move { client.act_on(&id, what) });
+        cx.spawn(async move |cx| {
+            let result = work.await;
+            entity.update(cx, |state, cx| {
+                state.activity_error = None;
+                match result {
+                    Ok(now) => state.show_activity(now.items, cx),
+                    Err(err) => state.activity_error = Some(err.to_string()),
+                }
+                cx.notify();
+            });
+            cx.update(AppState::refresh);
+        })
+        .detach();
     }
 
     /// Checks again now, e.g. after a Watch run starts or the server address changes.

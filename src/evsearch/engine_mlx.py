@@ -23,6 +23,7 @@ import mlx.nn as nn
 import numpy as np
 from PIL import Image
 
+from . import downloads
 from .audio_probe import (
     DEFAULT_PROBE_PATH,
     FRAME_RATE_HZ,
@@ -58,6 +59,7 @@ from .engine_common import (  # noqa: F401  (re-exported for callers and tests)
     _mode_satisfies,
     format_text_with_task,
     cached_model_snapshot,
+    model_cache_dir,
     hf_hub_cache_dir,
     pinned_revision,
     has_audio_stream,
@@ -236,7 +238,8 @@ def resolve_local_model_path(model_id: str) -> Path:
     from mlx_vlm.utils import get_model_path
 
     revision = pinned_revision(model_id)
-    return get_model_path(model_id, revision=revision) if revision else get_model_path(model_id)
+    with downloads.watching(model_cache_dir(model_id), "Downloading the model"):
+        return get_model_path(model_id, revision=revision) if revision else get_model_path(model_id)
 
 
 def _gather_vision_position_embeddings(

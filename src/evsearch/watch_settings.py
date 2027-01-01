@@ -378,6 +378,16 @@ def _write_report(db_path: Path, report: RunReport) -> None:
         print(f"Couldn't save the Watch run report: {exc}", file=sys.stderr)
 
 
+def stop_path(db_path: Path) -> Path:
+    db_path = Path(db_path).expanduser()
+    return db_path.with_name(db_path.name + ".watch-stop")
+
+
+def request_stop(db_path: Path) -> None:
+    """Ask the update that is running, whoever started it, to save its place and end."""
+    stop_path(db_path).write_text("", encoding="utf-8")
+
+
 def read_report(db_path: Path, *, now: Optional[float] = None) -> Optional[dict[str, Any]]:
     """The last report, with a "running" one that outlived its time cap marked "interrupted"."""
     path = report_path(db_path)

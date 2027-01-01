@@ -206,7 +206,7 @@ impl Onboarding {
             return waiting("Looking at your computer…");
         };
         if runtime.running {
-            return waiting("Timing your computer. This takes about a minute; you can carry on.");
+            return waiting("Timing your computer. It downloads the model first; you can carry on.");
         }
         let selected = flow::selected_engine(Some(&runtime), self.engine.as_deref());
         let gain = flow::torch_gain(&runtime);
@@ -235,7 +235,7 @@ impl Onboarding {
             let torch = selected == "torch";
             let (words, extra) = if torch && !runtime.pytorch.installed {
                 ("Added after setup.", download.clone())
-            } else if runtime.error.is_some() {
+            } else if runtime.error.is_some() || runtime.stopped {
                 ("The usual choice.", if torch { "Installed".into() } else { "Small download".into() })
             } else if self.engine.is_some() || !runtime.checked {
                 ("Ready now.", if torch { "Installed".into() } else { "Small download".into() })
@@ -271,8 +271,9 @@ impl Onboarding {
         if self.show_engines {
             body.push(self.engine_list(&runtime, &selected, theme, cx));
         }
-        if let Some(error) = runtime.error.clone() {
-            body.push(div().flex_none().max_w(px(CARD_WIDTH)).text_color(theme.red).child(error).into_any_element());
+        let problem = runtime.error.clone().or_else(|| runtime.stopped.then(|| "You stopped the speed check.".into()));
+        if let Some(problem) = problem {
+            body.push(div().flex_none().max_w(px(CARD_WIDTH)).text_color(theme.red).child(problem).into_any_element());
             body.push(
                 div()
                     .flex_none()

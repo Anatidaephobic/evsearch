@@ -1439,6 +1439,9 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         print(f"Watch paused: the computer is busy. Checking again every few seconds {until}.",
               file=sys.stderr, flush=True)
 
+    # A Stop pressed during an earlier run doesn't count against this one.
+    stop_file = watch_settings.stop_path(db_path)
+    stop_file.unlink(missing_ok=True)
     report = watch_settings.start_report(
         db_path, roots=roots, scope=scope, max_minutes=max_minutes, config_path=config_path,
         trigger="catch_up" if args.catch_up and not os.environ.get("EVSEARCH_WATCH_TRIGGER") else None,
@@ -1450,9 +1453,11 @@ def _cmd_watch(args: argparse.Namespace) -> int:
                 if not args.json:
                     print(f"Catch-up run: {catch_up_reason}, {awake}, up to {max_minutes:g} minutes.",
                           file=sys.stderr, flush=True)
-                stats = run_watch_slice(config, on_cpu_wait=None if args.json else report_cpu_wait)
+                stats = run_watch_slice(config, on_cpu_wait=None if args.json else report_cpu_wait,
+                                        should_stop=stop_file.exists)
         else:
-            stats = run_watch_slice(config, on_cpu_wait=None if args.json else report_cpu_wait)
+            stats = run_watch_slice(config, on_cpu_wait=None if args.json else report_cpu_wait,
+                                    should_stop=stop_file.exists)
     except BaseException as exc:
         watch_settings.finish_report(db_path, report, error=f"{type(exc).__name__}: {exc}" if str(exc)
                                      else type(exc).__name__)

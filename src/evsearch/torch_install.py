@@ -56,9 +56,34 @@ def why_not(choice: Optional[dict[str, Any]] = None) -> Optional[str]:
     return None
 
 
+def marker_path() -> Path:
+    """There while PyTorch is being added, and after that was cut short."""
+    from .llama_runtime import data_dir
+
+    return data_dir() / "pytorch.unfinished"
+
+
+def incomplete() -> bool:
+    return marker_path().is_file()
+
+
+def mark_started() -> None:
+    try:
+        marker_path().parent.mkdir(parents=True, exist_ok=True)
+        marker_path().write_text("", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def mark_done() -> None:
+    marker_path().unlink(missing_ok=True)
+
+
 def commands(uv: str, python: str = sys.executable) -> list[list[str]]:
     """Install it, then make sure it imports."""
+    # Stopped half way, the packages can look installed with files missing.
+    again = ["--reinstall-package", "torch", "--reinstall-package", "torchvision"] if incomplete() else []
     return [
-        [uv, "pip", "install", "--python", python, "--torch-backend", "auto", *REQUIREMENTS],
-        [python, "-c", "import torch, torchvision"],
+        [uv, "pip", "install", "--python", python, "--torch-backend", "auto", *again, *REQUIREMENTS],
+        [python, "-c", "import torch, torchvision; from evsearch import torch_install; torch_install.mark_done()"],
     ]

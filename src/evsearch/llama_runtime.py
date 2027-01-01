@@ -41,6 +41,8 @@ from typing import Any, Optional, Sequence
 
 import numpy as np
 
+from . import downloads
+
 LLAMA_BUILD = "b13435"
 _RELEASE_URL = f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_BUILD}/"
 
@@ -132,23 +134,6 @@ def installed_flavors() -> list[str]:
     return [f for f in ("vulkan", "cpu") if find_server(f) is not None]
 
 
-def _download(url: str, dest: Path, sha256: Optional[str] = None) -> None:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(dest.name + ".part")
-    digest = hashlib.sha256()
-    with urllib.request.urlopen(url, timeout=60) as resp, tmp.open("wb") as out:
-        while True:
-            block = resp.read(1 << 20)
-            if not block:
-                break
-            digest.update(block)
-            out.write(block)
-    if sha256 and digest.hexdigest() != sha256:
-        tmp.unlink(missing_ok=True)
-        raise RuntimeError(f"Download of {url} didn't match its expected checksum")
-    tmp.replace(dest)
-
-
 def ensure_server(flavor: str = "vulkan", *, quiet: bool = False) -> Path:
     """Download and unpack ``llama-server`` for this platform if it isn't there yet."""
     found = find_server(flavor)
@@ -161,9 +146,10 @@ def ensure_server(flavor: str = "vulkan", *, quiet: bool = False) -> Path:
     root = runtime_dir(flavor)
     if not quiet:
         print(f"Downloading llama.cpp {LLAMA_BUILD} ({flavor}) ...", file=sys.stderr)
+    # Kept outside the temporary folder, so that a stopped download carries on next time.
+    archive = data_dir() / "downloads" / asset
+    downloads.fetch(_RELEASE_URL + asset, archive, label="Downloading llama.cpp", sha256=sha)
     with tempfile.TemporaryDirectory(prefix="evsearch-llama-") as tmp:
-        archive = Path(tmp) / asset
-        _download(_RELEASE_URL + asset, archive, sha)
         staging = Path(tmp) / "unpacked"
         staging.mkdir()
         if asset.endswith(".zip"):
@@ -176,6 +162,7 @@ def ensure_server(flavor: str = "vulkan", *, quiet: bool = False) -> Path:
             shutil.rmtree(root)
         root.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(staging), str(root))
+    archive.unlink(missing_ok=True)
     found = find_server(flavor)
     if found is None:
         raise RuntimeError(f"The llama.cpp {flavor} download has no {_exe_name()}")
@@ -211,7 +198,7 @@ def gguf_file(kind: str, quant: str = DEFAULT_QUANT, *, download: bool = True) -
     except LocalEntryNotFoundError:
         if not download:
             return None
-    return Path(hf_hub_download(GGUF_REPO, name, revision=revision))
+    return downloads.hf_file(GGUF_REPO, name, revision=revision, label="Downloading the model")
 
 
 def tokenizer_path(*, download: bool = True) -> Path:

@@ -27,6 +27,7 @@ from .engine import (
 )
 from .own_model import OwnModelError, engine_for, index_path, is_own, load_choice
 from .reranker import RerankError, Reranker, is_out_of_memory
+from .runtime_pick import PYTORCH_DOWNLOAD_GB
 from .search_rerank import SearchReranker
 from .store_v2 import StoreV2
 from .watch_v2 import InteractiveGPUGate, default_interactive_lock_path
@@ -191,6 +192,8 @@ def create_app(
     from .server_model import build_model_router
     from .server_runtime import RuntimeCheck, build_runtime_router
     from .server_watch import WatchJobRunner, build_watch_router
+    from .activity import Job, Stops, build_activity_router, from_download
+    from .activity import item as activity_item
     engine = EmbeddingEngine(
         model_id=model_id or DEFAULT_MODEL_ID,
         mode=mode if preload else None,
@@ -277,10 +280,14 @@ def create_app(
     ).expanduser().absolute()
     watch_runner = WatchJobRunner()
     app.state.watch_runner = watch_runner
+    # Where child processes say how far their downloads are, and what was stopped by hand.
+    progress_dir = app.state.watch_state_dir / "progress"
+    watch_runner.progress_path = progress_dir / "watch.json"
+    stops = Stops(app.state.watch_state_dir / "stopped.json")
     tune_command = [*(watch_command_prefix or [sys.executable, "-m", "evsearch.cli"]), "tune", "--json"]
-    runtime_check = RuntimeCheck(tune_command)
+    runtime_check = RuntimeCheck(tune_command, progress_path=progress_dir / "check.json")
     app.state.runtime_check = runtime_check
-    pytorch_install = RuntimeCheck(tune_command)
+    pytorch_install = RuntimeCheck(tune_command, progress_path=progress_dir / "pytorch.json")
     app.state.pytorch_install = pytorch_install
 
     def engine_busy() -> Optional[str]:
@@ -378,14 +385,15 @@ def create_app(
                 timings["embed_ms"] = timings.get("embed_ms", 0.0) + (time.perf_counter() - started) * 1000
                 timings["loaded_model"] = timings.get("loaded_model", False) or not was_loaded
 
+    search_reranker = SearchReranker(reranker)
     app.include_router(build_library_router(
         db_path=lambda: app.state.db_path,
         embed_query=embed_query,
-        search_reranker=SearchReranker(reranker),
+        search_reranker=search_reranker,
         gate=gate,
         **({"helper_factory": helper_factory} if helper_factory is not None else {}),
     ))
-    app.include_router(build_watch_router(
+    watch_router = build_watch_router(
         db_path=lambda: app.state.db_path,
         state_dir=lambda: app.state.watch_state_dir,
         config_path=lambda: app.state.watch_config_path,
@@ -394,7 +402,8 @@ def create_app(
         # Free this server's weights first: the Watch child loads its own copy.
         before_run=free_models,
         blocked=engine_busy,
-    ))
+    )
+    app.include_router(watch_router)
 
     def switch_index(choice: Any) -> Path:
         if follows_model:
@@ -409,13 +418,43 @@ def create_app(
         watch_runner=watch_runner,
         busy=engine_busy,
     ))
-    app.include_router(build_runtime_router(
+    runtime_router = build_runtime_router(
         check=runtime_check,
         backend=BACKEND,
         unload=free_models,
         watch_busy=watch_runner.is_running,
         install=pytorch_install,
-    ))
+        stops=stops,
+    )
+    app.include_router(runtime_router)
+
+    def pytorch_line() -> Optional[dict[str, Any]]:
+        if not pytorch_install.running:
+            return None
+        if pytorch_install.preparing:  # The installer doesn't say how far it is.
+            return activity_item("pytorch", f"Adding PyTorch, about {PYTORCH_DOWNLOAD_GB:g} GB")
+        return from_download("pytorch", pytorch_install.progress(), "Checking PyTorch")
+
+    def check_line() -> Optional[dict[str, Any]]:
+        if not runtime_check.running:
+            return None
+        return from_download("check", runtime_check.progress(), "Timing your computer")
+
+    def reranker_line() -> Optional[dict[str, Any]]:
+        if not search_reranker.downloading:
+            return None
+        return from_download("reranker", search_reranker.progress, "Downloading the reranker")
+
+    app.include_router(build_activity_router(stops=stops, jobs=[
+        Job("pytorch", running=pytorch_line, stop=pytorch_install.stop, resume=runtime_router.add_pytorch,
+            stopped_title="Adding PyTorch stopped", run=lambda: pytorch_install.runs),
+        Job("check", running=check_line, stop=runtime_check.stop, resume=runtime_router.start_check,
+            stopped_title="Speed check stopped", run=lambda: runtime_check.runs),
+        Job("reranker", running=reranker_line, stop=search_reranker.stop_download,
+            resume=lambda: search_reranker.set_enabled(True), stopped_title="Reranker download stopped",
+            waiting=lambda: not reranker.is_downloaded(), run=lambda: search_reranker.runs),
+        watch_router.job,
+    ]))
 
     @app.get("/health")
     async def health() -> dict[str, Any]:

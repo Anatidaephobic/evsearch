@@ -28,6 +28,7 @@ from typing import Any, Optional, Sequence, Union
 import numpy as np
 from PIL import Image
 
+from . import downloads
 from .audio_probe import AudioLinearProbe
 from .engine_base import EngineBase
 from .engine_common import (  # noqa: F401  (re-exported for callers and tests)
@@ -50,6 +51,7 @@ from .engine_common import (  # noqa: F401  (re-exported for callers and tests)
     _mode_satisfies,
     format_text_with_task,
     cached_model_snapshot,
+    model_cache_dir,
     hf_hub_cache_dir,
     pinned_revision,
     has_audio_stream,
@@ -180,7 +182,8 @@ def resolve_local_model_path(model_id: str) -> Path:
 
     from huggingface_hub import snapshot_download
 
-    return Path(snapshot_download(model_id, revision=pinned_revision(model_id), allow_patterns=list(_MODEL_FILES)))
+    with downloads.watching(model_cache_dir(model_id), "Downloading the model"):
+        return Path(snapshot_download(model_id, revision=pinned_revision(model_id), allow_patterns=list(_MODEL_FILES)))
 
 
 def _load_config(path: Path, mode: ModalityMode) -> Any:
