@@ -101,6 +101,7 @@ impl Onboarding {
 
         let mut subscriptions = vec![
             cx.observe_global::<Settings>(|_, cx| cx.notify()),
+            cx.observe(&AppState::entity(cx), |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |_, _, cx| {
                 let choice = Settings::get(cx).theme;
                 if Theme::sync(choice, cx) {
@@ -234,6 +235,7 @@ impl Onboarding {
 
     fn got_runtime(&mut self, runtime: Runtime, cx: &mut Context<Self>) {
         let check = runtime.supported && !runtime.checked && !runtime.running && runtime.error.is_none();
+        let check = check && !runtime.stopped;
         // A model of your own needs no engine, so there is nothing to time.
         if check && !self.check_asked && !self.own_model && !cfg!(target_os = "macos") {
             self.check_speed(cx);
@@ -626,7 +628,9 @@ impl Onboarding {
                 (steps.len(), steps.iter().position(|s| *s == step).unwrap_or(0))
             }
         };
-        let mut dots = div().flex().gap(px(6.)).mr_auto();
+        // What is downloading or being read, between the dots and the buttons.
+        let progress = crate::activity::bar(12, false, theme, cx);
+        let mut dots = div().flex().flex_none().gap(px(6.)).when(progress.is_none(), |d| d.mr_auto());
         for i in 0..count {
             let dot = div().h(px(7.)).rounded(px(1.5));
             dots = dots.child(if i == current { dot.w(px(18.)).bg(theme.accent) } else { dot.w(px(7.)).bg(theme.surface) });
@@ -654,6 +658,7 @@ impl Onboarding {
             .text_size(px(12.))
             .text_color(theme.muted)
             .child(dots)
+            .children(progress.map(|bar| div().flex().flex_1().min_w_0().pl(px(10.)).child(bar)))
             .when(back, |row| row.child(plain("back").on_click(cx.listener(|this, _, window, cx| this.back(window, cx))).child("Back")))
             .when_some(skip, |row, label| {
                 row.child(

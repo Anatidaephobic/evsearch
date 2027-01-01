@@ -284,6 +284,36 @@ pub struct Runtime {
     pub torch_gain_percent: Option<i64>,
     #[serde(default)]
     pub pytorch: PyTorch,
+    /// The speed check was stopped from the progress bar and not taken up again.
+    #[serde(default)]
+    pub stopped: bool,
+}
+
+/// One long job the server is busy with, or one that was stopped.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Activity {
+    /// "pytorch", "check", "reranker" or "index".
+    pub id: String,
+    /// "running" or "stopped".
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub done: Option<u64>,
+    #[serde(default)]
+    pub total: Option<u64>,
+    /// What `done` and `total` count: "bytes" or "files".
+    #[serde(default)]
+    pub unit: Option<String>,
+    #[serde(default)]
+    pub can_stop: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct Activities {
+    #[serde(default)]
+    pub items: Vec<Activity>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -594,6 +624,15 @@ impl Client {
     /// Starts adding PyTorch to this install; `runtime` says how it is going.
     pub fn add_pytorch(&self) -> Result<Runtime, ApiError> {
         read_json(self.slow_agent.post(&self.url("/v1/runtime/pytorch")).send_empty())
+    }
+
+    pub fn activity(&self) -> Result<Activities, ApiError> {
+        read_json(self.agent.get(&self.url("/v1/activity")).call())
+    }
+
+    /// `what` is "stop", "resume" or "dismiss".
+    pub fn act_on(&self, id: &str, what: &str) -> Result<Activities, ApiError> {
+        read_json(self.slow_agent.post(&self.url(&format!("/v1/activity/{id}/{what}"))).send_empty())
     }
 
     pub fn unload(&self) -> Result<Value, ApiError> {

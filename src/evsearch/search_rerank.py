@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
+from . import downloads
 from .reranker import (
     DEFAULT_RERANK_MODEL,
     RerankError,
@@ -65,6 +66,11 @@ class SearchReranker:
         self.reranker = reranker
         self.downloading = False
         self.error: Optional[str] = None
+        # The download going on, for the progress bar.
+        self.progress: Optional[dict[str, Any]] = None
+        self._cancel = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self.runs = 0  # Downloads started, to tell one from the next.
         self._retry_at = 0.0
         self._lock = threading.Lock()
 
@@ -172,16 +178,34 @@ class SearchReranker:
         if not enabled:
             self.reranker.unload()
             return
+        stopping = self._thread
+        if stopping is not None and self._cancel.is_set():
+            stopping.join(10)  # A stopped download is still winding up.
         with self._lock:
             if self.downloading or self.reranker.is_downloaded():
                 return
             self.downloading = True
-        threading.Thread(target=self._download, name="evsearch-reranker-download", daemon=True).start()
+            self.runs += 1
+            self._cancel.clear()
+        self._thread = threading.Thread(target=self._download, name="evsearch-reranker-download", daemon=True)
+        self._thread.start()
+
+    def stop_download(self) -> bool:
+        """Stop the download; what arrived is kept. False when none is going."""
+        with self._lock:
+            if not self.downloading:
+                return False
+            self._cancel.set()
+        return True
 
     def _download(self) -> None:
         try:
-            download_rerank_model(self.reranker.model_id, backend=self.reranker.backend)
+            with downloads.reporting(lambda progress: setattr(self, "progress", progress or None), self._cancel):
+                download_rerank_model(self.reranker.model_id, backend=self.reranker.backend)
+        except downloads.Stopped:
+            pass
         except Exception as exc:
             self.error = f"The download didn't finish: {exc}"
         finally:
+            self.progress = None
             self.downloading = False

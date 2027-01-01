@@ -20,15 +20,13 @@ import os
 import subprocess
 import sys
 import threading
+from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
 from fastapi import APIRouter, Body, HTTPException
 
-from . import runtime_pick, torch_install
-
-
-def _popen_flags() -> int:
-    return getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+from . import downloads, proctree, runtime_pick, torch_install
+from .activity import Stops
 
 
 def _not_a_mac() -> bool:
@@ -50,7 +48,12 @@ class RuntimeCheck:
     """
 
     def __init__(self, command: list[str], env: Optional[dict[str, str]] = None,
-                 before: Sequence[list[str]] = ()) -> None:
+                 before: Sequence[list[str]] = (), progress_path: Optional[Path] = None) -> None:
+        self.progress_path = progress_path
+        self._stopping = False
+        self.runs = 0  # How many runs have started, to tell one from the next.
+        self._step = 0
+        self._steps = 1
         self._command = command
         self._before = [list(c) for c in before]
         self._env = env
@@ -63,9 +66,11 @@ class RuntimeCheck:
     def _launch(self, command: list[str]) -> subprocess.Popen:
         env = dict(os.environ if self._env is None else self._env)
         env.setdefault("PYTHONUTF8", "1")
+        if self.progress_path is not None:
+            env[downloads.ENV_VAR] = str(self.progress_path)
         return subprocess.Popen(
             command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env=env, creationflags=_popen_flags(),
+            env=env, **proctree.popen_kwargs(),
         )
 
     def start(self, on_exit: Optional[Callable[[], None]] = None,
@@ -76,8 +81,12 @@ class RuntimeCheck:
             if self.running:
                 raise RuntimeError("The speed check is already going.")
             steps = [*(self._before if before is None else before), self._command]
+            self._forget_progress()
+            self._stopping = False
+            self._step, self._steps = 0, len(steps)
             self._process = self._launch(steps[0])
             self.running = True
+            self.runs += 1
             self.error = None
         threading.Thread(target=self._wait, args=(steps, on_exit, after), name="evsearch-tune", daemon=True).start()
 
@@ -88,8 +97,9 @@ class RuntimeCheck:
             try:
                 if index:
                     with self._lock:
-                        if self._closed:
+                        if self._closed or self._stopping:
                             break
+                        self._step = index
                         self._process = self._launch(command)
                 out, err = self._process.communicate()
             except OSError as exc:
@@ -103,8 +113,11 @@ class RuntimeCheck:
                 json.loads(out.decode("utf-8", "replace"))
             except ValueError:
                 error = "it didn't report a result"
-        if error is None and after is not None:
+        if self._stopping:
+            error = None  # Stopped on purpose, which is not a failure.
+        elif error is None and after is not None:
             error = after()
+        self._forget_progress()
         if on_exit is not None:
             on_exit()
         with self._lock:
@@ -112,12 +125,41 @@ class RuntimeCheck:
             self.error = error
             self._process = None
 
+    def progress(self) -> Optional[dict[str, Any]]:
+        """The download going on in the run, if one is."""
+        if self.progress_path is None or not self.running:
+            return None
+        return downloads.read_progress(self.progress_path) or None
+
+    @property
+    def preparing(self) -> bool:
+        """Whether the run is still in a ``before`` step (PyTorch being installed)."""
+        return self.running and self._step < self._steps - 1
+
+    def _forget_progress(self) -> None:
+        if self.progress_path is not None:
+            try:
+                self.progress_path.parent.mkdir(parents=True, exist_ok=True)
+                self.progress_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def stop(self) -> bool:
+        """End the run and everything it started. False when nothing is running."""
+        with self._lock:
+            if not self.running or self._process is None:
+                return False
+            self._stopping = True
+            process = self._process
+        proctree.stop(process, force=True)
+        return True
+
     def close(self) -> None:
         with self._lock:
             self._closed = True
             process = self._process
         if process is not None and process.poll() is None:
-            process.kill()
+            proctree.stop(process, force=True)
 
 
 def _where(choice: dict[str, Any]) -> str:
@@ -190,12 +232,14 @@ def build_runtime_router(
     unload: Callable[[], None],
     watch_busy: Callable[[], bool],
     install: Optional[RuntimeCheck] = None,
+    stops: Optional[Stops] = None,
 ) -> APIRouter:
     """Runtime routes. `backend` is the backend this server imported; `unload` frees its model.
 
     `install` runs "add PyTorch"; without it that can't be done from here.
     """
     router = APIRouter()
+    stops = stops if stops is not None else Stops()
     supported = _not_a_mac() and backend in ("llama", "torch")
 
     def installing() -> bool:
@@ -212,6 +256,7 @@ def build_runtime_router(
         info.update({
             "supported": supported,
             "running": check.running,
+            "stopped": supported and not check.running and "check" in stops,
             "error": check.error,
             "restart_needed": bool(info["runtime"] and not forced and info["runtime"] != backend
                                    and not installing()),
@@ -225,6 +270,7 @@ def build_runtime_router(
                 "can_install": not installed and why is None,
                 "why_not": None if installed else why,
                 "installing": installing(),
+                "stopped": not installing() and "pytorch" in stops,
                 "error": None if install is None else install.error,
                 "download_gb": runtime_pick.PYTORCH_DOWNLOAD_GB,
             },
@@ -256,6 +302,7 @@ def build_runtime_router(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except OSError as exc:
             raise HTTPException(status_code=500, detail=f"Couldn't start the check: {exc}") from exc
+        stops.discard("check")
         return payload()
 
     @router.put("/v1/runtime/engine")
@@ -289,10 +336,18 @@ def build_runtime_router(
             runtime_pick.save_pick("torch")
             return None
 
+        # Worked out before the marker is set: a half-added one is installed over.
+        commands = torch_install.commands(uv)
+        torch_install.mark_started()
         try:
-            install.start(on_exit=unload, before=torch_install.commands(uv), after=adopt)
+            install.start(on_exit=unload, before=commands, after=adopt)
         except (RuntimeError, OSError) as exc:
             raise HTTPException(status_code=500, detail=f"Couldn't start adding PyTorch: {exc}") from exc
+        stops.discard("pytorch")
         return payload()
+
+    # For the progress bar's Stop and Resume.
+    router.start_check = start_check  # type: ignore[attr-defined]
+    router.add_pytorch = add_pytorch  # type: ignore[attr-defined]
 
     return router

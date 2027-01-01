@@ -178,13 +178,15 @@ pub fn follow_up(client: &Client, choices: &Choices, host: &dyn Host) -> Vec<Str
     problems
 }
 
-/// The server's runtime report once no speed check or install is going. None when it can't say
+/// The server's runtime report once no speed check or install is going and no check is on hold. None when it can't say
 /// (an older server). A check takes about a minute and a PyTorch download can take much longer.
 fn idle_runtime(client: &Client, host: &dyn Host) -> Option<Runtime> {
     let mut failures = 0;
     loop {
         match client.runtime() {
-            Ok(runtime) if !runtime.running && !runtime.pytorch.installing => return Some(runtime),
+            // A check that was stopped holds things up until it's resumed or skipped: scanning now
+            // would fetch the very model whose download was just stopped.
+            Ok(runtime) if !runtime.running && !runtime.pytorch.installing && !runtime.stopped => return Some(runtime),
             Ok(_) => failures = 0,
             Err(ApiError::Status { status: 404, .. }) => return None,
             Err(_) => failures += 1,
@@ -435,6 +437,18 @@ mod tests {
             ]
         );
         assert_eq!((host.sleeps.get(), host.restarts.get()), (2, 1));
+    }
+
+    #[test]
+    fn a_stopped_speed_check_holds_the_first_scan_until_it_is_dealt_with() {
+        let (client, seen) = stand_in(|call, times| match call {
+            "GET /v1/runtime" => (200, format!(r#"{{"supported":true,"stopped":{}}}"#, times < 3)),
+            _ => (200, r#"{"job":null}"#.into()),
+        });
+        let host = quick();
+        assert!(follow_up(&client, &Choices::default(), &host).is_empty());
+        assert_eq!(host.sleeps.get(), 3);
+        assert!(seen.lock().unwrap().last().unwrap().starts_with("POST /v1/watch/run"));
     }
 
     #[test]

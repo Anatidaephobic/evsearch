@@ -22,7 +22,8 @@ from typing import Any, Callable, Optional
 from fastapi import APIRouter, Body, HTTPException
 from pydantic import BaseModel
 
-from . import watch_settings
+from . import downloads, proctree, watch_settings
+from .activity import Job, from_download, item
 
 _STDERR_TAIL_CHARS = 4000
 # A run that a safety hold stopped (battery, Low Power, heat, or another Watch run using the index)
@@ -81,11 +82,6 @@ class WatchJob:
         }
 
 
-def _popen_flags() -> int:
-    # Keep a console window from flashing up when the server runs Watch on Windows.
-    return getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
-
-
 class WatchJobRunner:
     """Runs one `evsearch watch` child process at a time and keeps the last one's outcome.
 
@@ -110,6 +106,8 @@ class WatchJobRunner:
         self._threads: list[threading.Thread] = []
         self._closing = False
         self.stop_grace_seconds = STOP_GRACE_SECONDS
+        # Where a run says how far a download is, when the server wants to know.
+        self.progress_path: Optional[Path] = None
 
     def current(self) -> Optional[WatchJob]:
         with self._lock:
@@ -128,9 +126,16 @@ class WatchJobRunner:
         env = dict(os.environ if self._env is None else self._env)
         env["EVSEARCH_WATCH_TRIGGER"] = "server"
         env.setdefault("PYTHONUTF8", "1")
+        if self.progress_path is not None:
+            env[downloads.ENV_VAR] = str(self.progress_path)
+            try:
+                self.progress_path.parent.mkdir(parents=True, exist_ok=True)
+                self.progress_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         job._process = subprocess.Popen(
             job.command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env=env, creationflags=_popen_flags(),
+            env=env, **proctree.popen_kwargs(),
         )
         thread = threading.Thread(target=self._wait, args=(job,), name=f"evsearch-watch-{job.id}", daemon=True)
         self._threads.append(thread)
@@ -243,7 +248,8 @@ class WatchJobRunner:
             job._cancel_requested = True
             # Watch slices are resumable: progress so far stays saved and the next run continues.
             process = job._process
-            process.terminate()
+            # With its helpers: llama-server would otherwise keep the graphics memory.
+            proctree.stop(process)
             # A run deep in native model code, or paging in from swap, can sit on a polite stop
             # for a long time. Stop means stop, so end it outright if it's still going shortly.
             threading.Thread(
@@ -256,10 +262,7 @@ class WatchJobRunner:
         try:
             process.wait(timeout=self.stop_grace_seconds)
         except subprocess.TimeoutExpired:
-            try:
-                process.kill()
-            except OSError:
-                pass
+            proctree.stop(process, force=True)
 
     def close(self, timeout: float = 10.0) -> None:
         with self._lock:
@@ -270,7 +273,7 @@ class WatchJobRunner:
             thread.join(max(0.0, deadline - time.monotonic()))
         job = self.current()
         if job is not None and job._process is not None and job._process.poll() is None:
-            job._process.kill()
+            proctree.stop(job._process, force=True)
 
 
 def _index_info(db_path: Path) -> dict[str, Any]:
@@ -572,4 +575,62 @@ def build_watch_router(
             raise HTTPException(status_code=404, detail="No Watch run started here is going or waiting.")
         return {"job": job.to_dict()}
 
+    def update_line() -> Optional[dict[str, Any]]:
+        """The update going on, for the progress bar: ours, or a scheduled one."""
+        from . import catch_up
+
+        job = runner.current()
+        if job is not None and job.dry_run and job.state == "running":
+            return None  # A preview changes nothing and is over in seconds.
+        if job is not None and job.state == "waiting":
+            return item("index", f"Waiting: {job.waiting_reason or 'paused'}")
+        db = db_path()
+        report = watch_settings.read_report(db)
+        if not running_now(report):
+            return None
+        ours = runner.is_running()
+        if ours and runner.progress_path is not None:
+            download = downloads.read_progress(runner.progress_path)
+            if download and download.get("label"):
+                return from_download("index", download, "")
+        done = watch_settings._files_indexed(db) or 0
+        try:
+            config, _saved = watch_settings.load_watch_config(config_path())
+        except ValueError:
+            config = watch_settings.SavedWatchConfig.default()
+        backlog = catch_up.read_backlog(db, config.folders, config.scope)
+        # How many there are is only known once every folder has been looked through.
+        total = None if backlog["still_finding_files"] else done + backlog["files_waiting"]
+        title = "Adding your files to search" if ours else "Updating in the background"
+        return item("index", title, done=done, total=total, unit="files")
+
+    def stop_update() -> bool:
+        if runner.cancel() is not None:
+            return True
+        report = watch_settings.read_report(db_path())
+        if not (report and report.get("state") == "running"):
+            return False
+        watch_settings.request_stop(db_path())  # Started elsewhere; it saves its place and ends.
+        return True
+
+    def anything_left() -> bool:
+        from . import catch_up
+
+        try:
+            config, _saved = watch_settings.load_watch_config(config_path())
+        except ValueError:
+            return False
+        return catch_up.read_backlog(db_path(), config.folders, config.scope)["backlog"]
+
+    def which_run() -> Optional[str]:
+        # Not by state: ours can end between two looks, and must still count as the same run.
+        job = runner.current()
+        if job is not None:
+            return job.id
+        return (watch_settings.read_report(db_path()) or {}).get("started_at")
+
+    # For the progress bar's Stop and Resume (see evsearch.activity).
+    router.job = Job("index", running=update_line, stop=stop_update,  # type: ignore[attr-defined]
+                     resume=lambda: start_run(RunRequest()), stopped_title="Indexing stopped",
+                     waiting=anything_left, run=which_run)
     return router

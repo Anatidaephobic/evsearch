@@ -1396,6 +1396,11 @@ impl Launcher {
             "Show in folder"
         };
         let has_hit = self.selected_hit().is_some();
+        // While something is downloading or being read, its progress stands where the status does.
+        let crowded = self.selected_hit().is_some();
+        let cells = if crowded { 10 } else { 24 };
+        let progress = if self.notice.is_some() { None } else { crate::activity::bar(cells, crowded, theme, cx) };
+        let busy = progress.is_some();
         div()
             .relative()
             .h(px(40.))
@@ -1409,7 +1414,8 @@ impl Launcher {
             .bg(theme.panel)
             .text_size(px(12.))
             .text_color(theme.muted)
-            .child(
+            .children(progress)
+            .when(!busy, |row| row.child(
                 // The status looks and acts like a button: it opens the Folders page of Settings.
                 div().flex_1().min_w_0().flex().child(
                     div()
@@ -1432,7 +1438,7 @@ impl Launcher {
                             crate::window::open_settings(Some(crate::settings_view::Page::Watch), cx);
                         })),
                 ),
-            )
+            ))
             .when(!has_hit, |f| {
                 f.child(
                     div()

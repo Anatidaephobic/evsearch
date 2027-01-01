@@ -7,6 +7,7 @@
 // Debug builds (`cargo run`) keep the console for their log lines.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod activity;
 mod api;
 mod autostart;
 mod excerpt;

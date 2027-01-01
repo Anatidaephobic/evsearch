@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
+from . import downloads
 from . import llama_runtime as lr
 from .engine_common import pinned_revision
 
@@ -51,7 +52,7 @@ def gguf_path(*, download: bool = False) -> Optional[Path]:
     except LocalEntryNotFoundError:
         if not download:
             return None
-    return Path(hf_hub_download(GGUF_REPO, GGUF_FILE, revision=revision))
+    return downloads.hf_file(GGUF_REPO, GGUF_FILE, revision=revision, label="Downloading the reranker")
 
 
 def download() -> Path:

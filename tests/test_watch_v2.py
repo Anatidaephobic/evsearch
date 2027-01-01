@@ -1951,7 +1951,7 @@ def test_preview_reports_partial_skipped_and_no_argument_root_without_setup(tmp_
 
 @pytest.mark.parametrize("as_json", [False, True])
 def test_cli_watch_reports_cpu_deferral(tmp_path, monkeypatch, capsys, as_json):
-    def fake_slice(config, *, on_cpu_wait=None):
+    def fake_slice(config, *, on_cpu_wait=None, should_stop=None):
         if on_cpu_wait is not None:
             on_cpu_wait()
         return watch_v2.WatchStats(timed_out_slice=True, cpu_wait_timed_out=True, cpu_wait_seconds=4.5)
@@ -2586,3 +2586,19 @@ def test_interrupted_window_resumes_without_embedding_twice(tmp_path):
     photos = [image for call in embedder.image_calls for image in call if isinstance(image, Path)]
     assert len(photos) == len(set(photos)) == 16
     assert sum(embedder.audio_calls) == 16
+
+
+def test_a_stop_saves_its_place_and_the_next_run_does_only_the_rest(tmp_path):
+    cfg = _watch_config(tmp_path)
+    _mixed_folder(cfg.roots[0], 24)
+    embedder = _TowerCountingEmbedder()
+    decode = lambda path: np.full(16000, 0.1 + int(path.stem[1:]) / 1000, dtype=np.float32)  # noqa: E731
+    first = _run(cfg, embedder, telemetry_fn=dict, audio_decoder=decode,
+                 should_stop=lambda: bool(embedder.text_calls))
+    assert first.stopped and not first.timed_out_slice and not first.held
+    second = _run(cfg, embedder, telemetry_fn=dict, audio_decoder=decode)
+    assert not second.stopped
+    with StoreV2(cfg.db_path) as store:
+        assert all(store.get_file(path) for path in cfg.roots[0].iterdir())
+    texts = [text for call in embedder.text_calls for text in call if text.startswith("title:")]
+    assert len(texts) == len(set(texts))
