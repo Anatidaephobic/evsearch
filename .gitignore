@@ -24,3 +24,6 @@ dist/
 
 # Launcher app build output
 launcher/target/
+
+# scripts/eval_search.py
+search-eval-work/

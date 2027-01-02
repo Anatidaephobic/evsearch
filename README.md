@@ -95,6 +95,18 @@ evsearch search "binary search implementation" --scope code
 
 With the [rerank model](#rerank-a-shortlist) set up, the text results among the best 20 are read again next to your words and put in a better order.
 
+### Check search quality
+
+`scripts/eval_search.py` indexes a folder into a throwaway index, asks it a list of questions with the [rerank model](#rerank-a-shortlist) off and on, and shows how often the right file came first and in the top 5, and what reranking added in time. From a clone:
+
+```bash
+uv run evsearch pull --reranker
+uv run python scripts/eval_search.py                 # made-up sample files and questions
+uv run python scripts/eval_search.py --files ~/Documents/notes --queries my-questions.jsonl
+```
+
+A questions file has one line each, such as `{"query": "why did we delay the release", "want": "meetings/march.md"}`, with the path inside your folder.
+
 ## Use your own model or key
 
 In the search window, open **Settings → Advanced → Your own model** and give the address of a server that speaks the OpenAI embeddings API, and the model's name:
