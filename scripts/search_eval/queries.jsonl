@@ -1,0 +1,91 @@
+{"group": "paraphrase", "query": "walking across a bridge over the river in the evening", "want": "trips/porto.md"}
+{"group": "paraphrase", "query": "day trip to see the palaces", "want": "trips/lisbon.md"}
+{"group": "paraphrase", "query": "autumn colours at temples", "want": "trips/kyoto.md"}
+{"group": "paraphrase", "query": "what to pack for a windy multi day hike", "want": "trips/patagonia.md"}
+{"group": "detail", "query": "the holiday we had to call off because of the strike", "want": "trips/cartagena-cancelled.md"}
+{"group": "detail", "query": "which trip did we get only a voucher for the flights", "want": "trips/cartagena-cancelled.md"}
+{"group": "detail", "query": "trip where the ferry wait was long", "want": "trips/coast-road.md"}
+{"group": "paraphrase", "query": "snack made with tapioca flour", "want": "recipes/cheese-bread.md"}
+{"group": "detail", "query": "soup with no meat", "want": "recipes/lentil-soup.md"}
+{"group": "detail", "query": "soup for when someone is sick", "want": "recipes/chicken-soup.md"}
+{"group": "detail", "query": "cake for a child with an egg allergy", "want": "recipes/chocolate-cake.md"}
+{"group": "detail", "query": "cake with icing poured on top while warm", "want": "recipes/carrot-cake.md"}
+{"group": "paraphrase", "query": "fish cooked only in citrus juice", "want": "recipes/ceviche.md"}
+{"group": "paraphrase", "query": "green sauce for pasta", "want": "recipes/pesto.md"}
+{"group": "paraphrase", "query": "bread that needs a starter", "want": "recipes/sourdough.md"}
+{"group": "detail", "query": "why did we delay the release", "want": "meetings/2025-03-04-launch.md"}
+{"group": "detail", "query": "what still had to be done before announcing", "want": "meetings/2025-03-18-launch.md"}
+{"group": "detail", "query": "did we decide to raise any prices", "want": "meetings/2025-04-02-pricing.md"}
+{"group": "detail", "query": "customers don't want to pay more for space", "want": "meetings/2025-04-20-pricing.md"}
+{"group": "detail", "query": "the time the server ran out of disk", "want": "meetings/2025-05-21-outage.md"}
+{"group": "detail", "query": "people could not log in", "want": "meetings/2025-06-11-outage.md"}
+{"group": "paraphrase", "query": "machines left on over the weekend costing money", "want": "meetings/2025-07-02-budget.md"}
+{"group": "paraphrase", "query": "candidates quit during the homework task", "want": "meetings/2025-05-06-hiring.md"}
+{"group": "paraphrase", "query": "where are we holding the team retreat", "want": "meetings/2025-07-15-offsite.md"}
+{"group": "paraphrase", "query": "fixing the leak in the kitchen", "want": "receipts/plumber.txt"}
+{"group": "detail", "query": "did I refuse a new battery", "want": "receipts/laptop-repair.txt"}
+{"group": "detail", "query": "when is my dog's next shot", "want": "receipts/vet.txt"}
+{"group": "detail", "query": "how worn are the back brakes", "want": "receipts/car-service.txt"}
+{"group": "paraphrase", "query": "why is the power bill higher", "want": "receipts/electricity.txt"}
+{"group": "detail", "query": "extra charge for the modem on the monthly bill", "want": "receipts/internet.txt"}
+{"group": "paraphrase", "query": "wipe the wifi box back to default settings", "want": "home/router.md"}
+{"group": "paraphrase", "query": "washer won't empty the water", "want": "home/washing-machine.md"}
+{"group": "paraphrase", "query": "white film on drinking glasses", "want": "home/dishwasher.md"}
+{"group": "paraphrase", "query": "my espresso pours too slowly", "want": "home/coffee-machine.md"}
+{"group": "paraphrase", "query": "room not getting cold enough", "want": "home/air-conditioner.md"}
+{"group": "paraphrase", "query": "relight the flame for hot showers", "want": "home/water-heater.md"}
+{"group": "detail", "query": "lines across printed pages", "want": "home/printer.md"}
+{"group": "paraphrase", "query": "plant leaves turning yellow with spots", "want": "garden/tomatoes.md"}
+{"group": "paraphrase", "query": "cactus going soft from overwatering", "want": "garden/succulents.md"}
+{"group": "paraphrase", "query": "blossoms falling off the citrus", "want": "garden/lemon-tree.md"}
+{"group": "paraphrase", "query": "what foods are dangerous for the dog", "want": "pets/dog-food.md"}
+{"group": "paraphrase", "query": "instructions for whoever looks after the cat", "want": "pets/cat-sitter.md"}
+{"group": "detail", "query": "go back one commit without losing my edits", "want": "notes/git-undo.md"}
+{"group": "detail", "query": "repo is still huge after deleting the video", "want": "notes/git-big-file.md"}
+{"group": "paraphrase", "query": "free space taken by containers", "want": "notes/docker-cleanup.md"}
+{"group": "paraphrase", "query": "log in to the server without typing a password", "want": "notes/ssh-keys.md"}
+{"group": "detail", "query": "file too large error when sending to the website", "want": "notes/nginx-upload.md"}
+{"group": "detail", "query": "live connection keeps closing through the proxy", "want": "notes/nginx-websocket.md"}
+{"group": "paraphrase", "query": "report query takes forever", "want": "notes/postgres-slow.md"}
+{"group": "detail", "query": "how long do we keep database dumps", "want": "notes/postgres-backup.md"}
+{"group": "paraphrase", "query": "process kept using more and more RAM", "want": "notes/memory-leak.md"}
+{"group": "paraphrase", "query": "speed up the build pipeline", "want": "notes/ci-cache.md"}
+{"group": "paraphrase", "query": "switching hosting without downtime", "want": "notes/dns.md"}
+{"group": "paraphrase", "query": "services I should stop paying for", "want": "money/subscriptions.md"}
+{"group": "paraphrase", "query": "documents needed to file taxes", "want": "money/tax-checklist.md"}
+{"group": "detail", "query": "complaint about mould", "want": "letters/landlord-damp.md"}
+{"group": "detail", "query": "asking to stay another year", "want": "letters/landlord-renewal.md"}
+{"group": "paraphrase", "query": "I want my money back for the broken item", "want": "letters/refund.md"}
+{"group": "paraphrase", "query": "quitting the gym", "want": "letters/gym-cancel.md"}
+{"group": "code", "query": "retry a network call waiting longer each time", "want": "code/retry.py"}
+{"group": "code", "query": "limit how many requests are allowed per second", "want": "code/rate_limit.py"}
+{"group": "code", "query": "throw away the least recently used entry", "want": "code/lru.py"}
+{"group": "code", "query": "run only after the user stops typing", "want": "code/debounce.js"}
+{"group": "code", "query": "run at most once every interval while scrolling", "want": "code/throttle.js"}
+{"group": "code", "query": "find an element in a sorted list", "want": "code/binary_search.py"}
+{"group": "code", "query": "remove repeated rows from a spreadsheet export", "want": "code/dedupe_csv.py"}
+{"group": "code", "query": "turn a title into a url", "want": "code/slugify.py"}
+{"group": "code", "query": "check that a signed token has not expired", "want": "code/auth.py"}
+{"group": "code", "query": "store a password safely", "want": "code/passwords.py"}
+{"group": "code", "query": "delete old photo archives", "want": "code/backup.sh"}
+{"group": "code", "query": "who spent the most recently", "want": "code/top_customers.sql"}
+{"group": "code", "query": "accounts that have not been used in months", "want": "code/inactive_users.sql"}
+{"group": "code", "query": "how big is this folder including subfolders", "want": "code/walk.rs"}
+{"group": "cross-language", "query": "building meeting decided to paint the outside walls", "want": "pt/condominio.md"}
+{"group": "cross-language", "query": "penalty for leaving the rented home early", "want": "pt/aluguel.md"}
+{"group": "cross-language", "query": "guitar practice homework", "want": "pt/violao.md"}
+{"group": "cross-language", "query": "herbs growing on the balcony", "want": "pt/horta.md"}
+{"group": "cross-language", "query": "rice dish that you must not stir", "want": "es/paella.md"}
+{"group": "cross-language", "query": "we agreed not to release on Fridays", "want": "es/reunion.md"}
+{"group": "cross-language", "query": "receita de pão com polvilho", "want": "recipes/cheese-bread.md"}
+{"group": "cross-language", "query": "máquina de lavar não escoa a água", "want": "home/washing-machine.md"}
+{"group": "portuguese", "query": "quanto o pedreiro quer antes de começar", "want": "pt/reforma.md"}
+{"group": "portuguese", "query": "o que fazer antes de mudar de casa", "want": "pt/mudanca.md"}
+{"group": "portuguese", "query": "docinho de chocolate de festa", "want": "pt/brigadeiro.md"}
+{"group": "portuguese", "query": "o que destacar para conseguir emprego", "want": "pt/curriculo.md"}
+{"group": "portuguese", "query": "viagem para um lugar frio", "want": "pt/viagem-serra.md"}
+{"group": "portuguese", "query": "posso deixar a bike no corredor do prédio", "want": "pt/condominio.md"}
+{"group": "lookup", "query": "E18", "want": "home/washing-machine.md"}
+{"group": "lookup", "query": "PL-4471", "want": "receipts/plumber.txt"}
+{"group": "lookup", "query": "NET-77120", "want": "receipts/internet.txt"}
+{"group": "lookup", "query": "client_max_body_size", "want": "notes/nginx-upload.md"}
