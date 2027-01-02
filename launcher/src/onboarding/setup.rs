@@ -11,11 +11,11 @@ use gpui::{
 
 use super::flow::{self, Choices, Demo, Host, Scan, Step};
 use super::{At, Onboarding, field_background};
-use crate::api::{ApiError, Client, Runtime, WatchConfig};
+use crate::api::{ApiError, Client, RerankFit, Runtime, WatchConfig};
 use crate::hotkey::Shortcut;
 use crate::results;
 use crate::settings::Settings;
-use crate::settings_view::{button, step_minutes, toggle};
+use crate::settings_view::{button, fit_words, step_minutes, toggle};
 use crate::state::AppState;
 use crate::text_input::TextInput;
 use crate::theme::Theme;
@@ -368,11 +368,17 @@ impl Onboarding {
             flow::demo(self.rerank_since.elapsed().as_secs_f32())
         };
         let supported = self.rerank.as_ref().is_none_or(|r| r.supported);
-        let size = self.rerank.as_ref().and_then(|r| r.download_gb).unwrap_or(0.6);
+        let size = gigabytes(self.rerank.as_ref().and_then(|r| r.download_gb).unwrap_or(0.6));
         let hint = match self.rerank.as_ref() {
-            Some(r) if !r.supported => r.reason.clone().unwrap_or_else(|| "Not available on this computer.".into()),
-            Some(r) if r.downloaded => "Already downloaded. Needs a graphics card.".into(),
-            _ => format!("About {} GB to download. Needs a graphics card.", gigabytes(size)),
+            // The verdict says why, except with an older server.
+            Some(r) if !r.supported && r.fit.is_none() => r.reason.clone().unwrap_or_else(|| "Not available on this computer.".into()),
+            Some(r) if !r.supported => "Search works without it.".into(),
+            Some(r) if r.downloaded => "Already downloaded.".into(),
+            _ => format!("Turning it on downloads {size} GB."),
+        };
+        let verdict = match self.rerank.as_ref() {
+            None => Some(RerankFit { verdict: "checking".into(), title: "Looking at your computer…".into(), ..Default::default() }),
+            Some(r) => r.fit.clone(),
         };
         let on = supported && self.rerank_wanted();
         let switch = toggle("rerank", on, theme).when(supported, |s| {
@@ -381,18 +387,21 @@ impl Onboarding {
                 cx.notify();
             }))
         });
-        let body = vec![
-            example(demo, theme).into_any_element(),
-            card(theme).child(row("Turn it on", Some(hint), switch, theme)).into_any_element(),
-            div()
-                .flex_none()
-                .max_w(px(CARD_WIDTH))
-                .text_center()
-                .text_size(px(11.5))
-                .text_color(theme.faint)
-                .child("It runs on your computer. Results show at once, and text ones may move a moment later. Pictures, sound and video stay put.")
-                .into_any_element(),
-        ];
+        let choice = match verdict {
+            None => row("Turn it on", Some(hint), switch, theme),
+            Some(verdict) => div()
+                .flex()
+                .items_center()
+                .gap(px(14.))
+                .child(
+                    fit_words(&verdict, theme)
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_size(px(11.5)).text_color(theme.faint).child(hint)),
+                )
+                .when(supported, |r| r.child(div().flex_none().child(switch))),
+        };
+        let body = vec![example(demo, theme).into_any_element(), card(theme).child(choice).into_any_element()];
         (
             "Better result order",
             "Vector search is noisy. A reranker can help make sure the best result makes it near the top of the list.".into(),

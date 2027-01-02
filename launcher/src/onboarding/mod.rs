@@ -42,6 +42,14 @@ enum At {
     Setup(Step),
 }
 
+/// What the server's word on the reranker goes by.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct RerankFor {
+    engine: Option<String>,
+    checked: bool,
+    running: bool,
+}
+
 pub struct Onboarding {
     at: At,
     focus: FocusHandle,
@@ -59,6 +67,8 @@ pub struct Onboarding {
     runtime: Option<Runtime>,
     model: Option<ModelSetup>,
     rerank: Option<RerankSetup>,
+    /// What the answer above was asked for, to ask again when that changes.
+    rerank_for: RerankFor,
     background: Option<Background>,
     config: Option<WatchConfig>,
     /// A speed check was asked for, so it isn't asked for twice.
@@ -140,6 +150,7 @@ impl Onboarding {
             runtime: None,
             model: None,
             rerank: None,
+            rerank_for: RerankFor::default(),
             background: None,
             config: None,
             check_asked: false,
@@ -179,7 +190,7 @@ impl Onboarding {
                         AppState::client(cx),
                         this.config.is_none(),
                         this.model.is_none(),
-                        this.rerank.is_none(),
+                        this.rerank_question(),
                         this.background.is_none(),
                     )
                 }) else {
@@ -192,7 +203,7 @@ impl Onboarding {
                             client.runtime().ok(),
                             need_config.then(|| client.watch_config().ok()).flatten(),
                             need_model.then(|| client.model_setup().ok()).flatten(),
-                            need_rerank.then(|| client.rerank_setup().ok()).flatten(),
+                            need_rerank.and_then(|q| Some((client.rerank_setup(q.engine.as_deref()).ok()?, q))),
                             need_background.then(|| client.background().ok()).flatten(),
                         )
                     })
@@ -212,8 +223,9 @@ impl Onboarding {
                         this.model = Some(model);
                         changed = true;
                     }
-                    if rerank.is_some() {
-                        this.rerank = rerank;
+                    if let Some((rerank, question)) = rerank {
+                        this.rerank = Some(rerank);
+                        this.rerank_for = question;
                         changed = true;
                     }
                     if background.is_some() {
@@ -230,6 +242,18 @@ impl Onboarding {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
             }
         })
+    }
+
+    /// What to ask about the reranker now, if anything. The answer depends on the engine and on the
+    /// speed check, and on the card's free memory, which is looked at again while it's on screen.
+    fn rerank_question(&self) -> Option<RerankFor> {
+        let question = RerankFor {
+            engine: self.engine.clone().filter(|_| !self.own_model),
+            checked: self.runtime.as_ref().is_some_and(|r| r.checked),
+            running: self.runtime.as_ref().is_some_and(|r| r.running),
+        };
+        let on_screen = self.at == At::Setup(Step::Rerank);
+        (on_screen || self.rerank.is_none() || self.rerank_for != question).then_some(question)
     }
 
     fn got_runtime(&mut self, runtime: Runtime, cx: &mut Context<Self>) {

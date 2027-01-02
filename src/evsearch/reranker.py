@@ -80,6 +80,10 @@ class RerankError(Exception):
     status = 503
 
 
+class RerankNoRoom(RerankError):
+    """The graphics card hasn't enough free memory at the moment."""
+
+
 class RerankUnsupported(RerankError):
     """This installation can't rerank at all (MLX backend, or no PyTorch)."""
 
@@ -169,6 +173,12 @@ class Reranker:
             return 0.6
         return 0.6 if self.model_id == LIGHT_RERANK_MODEL else 1.2
 
+    def needed_mib(self) -> int:
+        """Free graphics memory it asks for before loading."""
+        if self.backend == "llama":
+            return _NEEDED_MIB_LLAMA
+        return round(_NEEDED_BYTES_16BIT.get(self.model_id, 1_500_000_000) / (1 << 20))
+
     def is_downloaded(self) -> bool:
         """Whether every file this needs is here. Never goes online."""
         if self.backend == "llama":
@@ -253,7 +263,7 @@ class Reranker:
             except ImportError:
                 pass
         if free is not None and free < needed:
-            raise RerankError(
+            raise RerankNoRoom(
                 f"The rerank model does not fit in memory: it needs about {needed / 1e9:.1f} GB free on "
                 f"{device}, which has {free / 1e9:.1f} GB."
             )
@@ -286,7 +296,7 @@ class Reranker:
             except Exception as exc:
                 self.unload()
                 if is_out_of_memory(exc):
-                    raise RerankError(f"The rerank model does not fit in memory on {device}.") from exc
+                    raise RerankNoRoom(f"The rerank model does not fit in memory on {device}.") from exc
                 if isinstance(exc, OSError):
                     raise RerankError(f"{self._missing_message()} ({exc})") from exc
                 raise RerankError(f"Couldn't load the rerank model {self.model_id}: {exc}") from exc
@@ -304,7 +314,7 @@ class Reranker:
         if device != "cpu":
             free = llama_rerank.graphics_memory_mib()
             if free is not None and free < _NEEDED_MIB_LLAMA:
-                raise RerankError(
+                raise RerankNoRoom(
                     f"The rerank model does not fit in memory: it needs about {_NEEDED_MIB_LLAMA / 1000:.1f} GB "
                     f"free on the graphics card, which has {free * 1.048576 / 1000:.1f} GB."
                 )
@@ -388,7 +398,7 @@ class Reranker:
                     raise
                 device = self.device
                 self.unload()
-                raise RerankError(f"Reranking ran out of memory on {device}. Keep the embedding order.") from exc
+                raise RerankNoRoom(f"Reranking ran out of memory on {device}. Keep the embedding order.") from exc
             finally:
                 self._last_used_at = time.monotonic()
             if not all(math.isfinite(s) for s in scores):

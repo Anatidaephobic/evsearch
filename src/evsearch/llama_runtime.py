@@ -238,9 +238,12 @@ class Device:
     description: str  # e.g. "AMD Radeon RX 5500 XT"
     total_mib: Optional[int]
     free_mib: Optional[int]
+    integrated: Optional[bool] = None  # graphics built into the processor; None if llama.cpp didn't say
 
 
 _DEVICE_LINE = re.compile(r"^\s*([A-Za-z]+\d+)\s*:\s*(.+?)\s*\((\d+)\s*MiB,\s*(\d+)\s*MiB free\)")
+# Logged by the Vulkan build as it starts: "ggml_vulkan: 0 = Intel(R) UHD Graphics (Intel) | uma: 1 | ...".
+_BUILT_IN_LINE = re.compile(r"ggml_vulkan:\s*(\d+) = .*\| uma: ([01]) \|")
 
 
 def _no_window() -> dict[str, Any]:
@@ -253,17 +256,26 @@ def list_devices(server: Path) -> list[Device]:
     """GPUs that this ``llama-server`` build can use (empty for the CPU build or no driver)."""
     try:
         proc = subprocess.run(
-            [str(server), "--list-devices"], capture_output=True, text=True, timeout=60,
+            [str(server), "-lv", "5", "--list-devices"], capture_output=True, text=True, timeout=60,
             encoding="utf-8", errors="replace", **_no_window(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return []
     out: list[Device] = []
-    for line in (proc.stdout + "\n" + proc.stderr).splitlines():
-        m = _DEVICE_LINE.match(line)
-        if m:
+    built_in: dict[str, bool] = {}
+    for line in (proc.stderr + "\n" + proc.stdout).splitlines():
+        if m := _DEVICE_LINE.match(line):
             out.append(Device(m.group(1), m.group(2), int(m.group(3)), int(m.group(4))))
+        elif m := _BUILT_IN_LINE.search(line):
+            built_in[f"Vulkan{m.group(1)}"] = m.group(2) == "1"
+    for device in out:
+        device.integrated = built_in.get(device.name)
     return out
+
+
+def main_card(devices: Sequence[Device]) -> Optional[Device]:
+    """The card llama.cpp puts a model on: built-in graphics only when there is nothing else."""
+    return next((d for d in devices if not d.integrated), devices[0] if devices else None)
 
 
 # --- server ----------------------------------------------------------------------------------------

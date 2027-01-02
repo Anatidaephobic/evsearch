@@ -540,7 +540,7 @@ def tune(*, if_needed: bool = False, quiet: bool = False) -> dict[str, Any]:
 
     llama = {
         "flavor": flavor,
-        "device": devices[0].description if devices else "CPU",
+        "device": lr.main_card(devices).description if devices else "CPU",
         "files": files,
         "parallel": 1,
         "speeds": info["speeds"],

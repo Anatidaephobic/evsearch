@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from evsearch import cli, llama_rerank, search_rerank
+from evsearch import cli, llama_rerank, llama_runtime, search_rerank
 from evsearch.reranker import RerankError
 from evsearch.server import create_app
 from evsearch.store_v2 import ChunkInput, StoreV2
@@ -159,12 +159,15 @@ def test_setup_says_why_a_computer_cannot(api, monkeypatch):
     monkeypatch.setattr(search_rerank, "_has_torch", lambda: False)
     assert "PyTorch" in client.get("/v1/rerank/setup").json()["reason"]
     reranker.backend = "llama"
-    monkeypatch.setattr(llama_rerank, "find_server", lambda: Path("llama-server"))
-    monkeypatch.setattr(llama_rerank, "graphics_memory_mib", lambda: None)
+    monkeypatch.setattr(search_rerank, "_CARD_SECONDS", -1.0)
+    monkeypatch.setattr(llama_runtime, "find_server", lambda flavor: Path("llama-server"))
+    monkeypatch.setattr(llama_rerank, "card", lambda: None)
     assert "graphics card" in client.get("/v1/rerank/setup").json()["reason"]
-    monkeypatch.setattr(llama_rerank, "graphics_memory_mib", lambda: 6000)
+    monkeypatch.setattr(llama_rerank, "card", lambda: llama_runtime.Device("Vulkan0", "A card", 8192, 6000))
     status = client.get("/v1/rerank/setup").json()
-    assert status["supported"] and status["download_gb"] == 0.6
+    assert status["supported"] and status["download_gb"] == 0.6 and status["fit"]["card"] == "A card"
+    assert client.get("/v1/rerank/setup?engine=torch").json()["download_gb"] == 1.2
+    assert client.get("/v1/rerank/setup?engine=other").status_code == 422
 
 
 def test_command_line_search_reranks_and_can_be_told_not_to(tmp_path, monkeypatch, capsys):
