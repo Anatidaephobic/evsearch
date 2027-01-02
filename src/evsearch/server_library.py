@@ -415,13 +415,16 @@ def build_library_router(
 
     if search_reranker is not None:
         @router.get("/v1/rerank/setup")
-        async def rerank_status() -> dict[str, Any]:
-            return await asyncio.to_thread(search_reranker.status)
+        async def rerank_status(engine: Optional[Literal["llama-gpu", "llama-cpu", "torch"]] = None) -> dict[str, Any]:
+            # `engine` is one picked in setup that isn't in use yet.
+            return await asyncio.to_thread(search_reranker.status, engine)
 
         @router.post("/v1/rerank/setup")
         async def rerank_setup(req: RerankSetup) -> dict[str, Any]:
             def apply() -> dict[str, Any]:
                 search_reranker.set_enabled(req.enabled)
+                if req.enabled:
+                    search_reranker.time_when_ready(gate.interactive if gate is not None else None)
                 return search_reranker.status()
 
             try:

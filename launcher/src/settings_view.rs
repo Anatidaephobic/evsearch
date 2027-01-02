@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use crate::api::{
-    ApiError, Background, FolderCount, Health, Job, LeftOut, ModelSetup, RerankSetup, Runtime, WatchConfig,
+    ApiError, Background, FolderCount, Health, Job, LeftOut, ModelSetup, RerankFit, RerankSetup, Runtime, WatchConfig,
     WatchStatus,
 };
 use crate::hotkey::Shortcut;
@@ -140,8 +140,12 @@ impl SettingsView {
                 cx.background_executor().timer(Duration::from_secs(5)).await;
                 let keep = this.update(cx, |this, cx| {
                     let running = matches!(&this.status, Load::Ready(s) if s.running);
-                    let downloading = this.rerank.as_ref().is_some_and(|r| r.downloading);
-                    if this.page != Page::General || running || downloading {
+                    // The reranker's row changes by itself while it's set up, or waits for the card.
+                    let rerank_moving = this.rerank.as_ref().is_some_and(|r| {
+                        let waiting = |f: &RerankFit| matches!(f.verdict.as_str(), "short" | "checking");
+                        r.downloading || r.timing || r.fit.as_ref().is_some_and(waiting)
+                    });
+                    if this.page != Page::General || running || rerank_moving {
                         this.reload(cx);
                     }
                 });
@@ -349,7 +353,7 @@ impl SettingsView {
 
     fn reload_rerank(&mut self, cx: &mut Context<Self>) {
         let client = AppState::client(cx);
-        let work = cx.background_executor().spawn(async move { client.rerank_setup() });
+        let work = cx.background_executor().spawn(async move { client.rerank_setup(None) });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -388,22 +392,28 @@ impl SettingsView {
         };
         let label = "Better result order";
         let note = |text: String, color| div().text_color(color).text_size(px(12.)).child(text).into_any_element();
+        let fit = rerank.fit.as_ref().map(|fit| fit_words(fit, theme).text_size(px(12.)).into_any_element());
         if !rerank.supported {
             let why = rerank.reason.clone().unwrap_or_default();
             let control = div().text_color(theme.faint).text_size(px(12.)).child("Not on this computer");
-            return vec![setting_row(label, Some(&why), control, theme).into_any_element()];
+            let row = setting_row(label, Some(&why), control, theme).into_any_element();
+            return [Some(row), fit].into_iter().flatten().collect();
         }
         // Saved as on but with no model (a download that failed) shows as off, so a click retries.
         let on = rerank.enabled && (rerank.downloaded || rerank.downloading);
-        let size = rerank.download_gb.map(|gb| format!(" of about {gb:.1} GB")).unwrap_or_default();
+        let size = rerank.download_gb.filter(|_| !rerank.downloaded);
+        let download = size.map(|gb| format!(" Turning it on the first time downloads a model of about {gb:.1} GB."));
         let hint = format!(
-            "Reads the best text results again on your graphics card and puts the closest first. \
-             Turning it on the first time downloads a model{size}."
+            "Reads the best text results again on your graphics card and puts the closest first.{}",
+            download.unwrap_or_default()
         );
         let control = toggle("rerank", on, theme).on_click(cx.listener(move |this, _, _, cx| this.set_rerank(!on, cx)));
         let mut rows = vec![setting_row(label, Some(&hint), control, theme).into_any_element()];
+        rows.extend(fit);
         if rerank.downloading {
             rows.push(note("Downloading the model…".into(), theme.accent));
+        } else if rerank.timing {
+            rows.push(note("Timing it on your computer…".into(), theme.accent));
         }
         if let Some(error) = self.rerank_message.clone().or_else(|| rerank.error.clone()) {
             rows.push(note(error, theme.red));
@@ -744,6 +754,29 @@ fn section(title: &str, theme: &Theme) -> gpui::Div {
         .gap(px(8.))
         .pt(px(18.))
         .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.faint).child(title.to_uppercase()))
+}
+
+/// Whether the reranker is worth it here: the verdict, then what it goes by.
+pub(crate) fn fit_words(fit: &RerankFit, theme: &Theme) -> gpui::Div {
+    let color = match fit.verdict.as_str() {
+        "recommended" => theme.green,
+        "slow" | "too_slow" | "short" => theme.yellow,
+        "no" => theme.red,
+        _ => theme.muted,
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .child(div().size(px(8.)).flex_none().rounded(px(2.)).bg(color))
+                .child(div().text_color(color).font_weight(FontWeight::SEMIBOLD).child(fit.title.clone())),
+        )
+        .when(!fit.detail.is_empty(), |d| d.child(div().text_color(theme.muted).child(fit.detail.clone())))
 }
 
 fn setting_row(label: &str, hint: Option<&str>, control: impl IntoElement, theme: &Theme) -> impl IntoElement {

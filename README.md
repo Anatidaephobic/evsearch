@@ -172,7 +172,7 @@ curl -s http://127.0.0.1:8174/v1/rerank -H "Content-Type: application/json" \
 
 The install script installs it. The default shortcut is ⌥⌘Space on macOS and Ctrl+Alt+Space on Windows. The launcher starts `evsearch serve` by itself when it needs it.
 
-**Better result order** (Settings → General, under Search) turns reranking on or off; turning it on the first time downloads the model. Results show at once in their first order, and the text ones can change places a moment later.
+**Better result order** (Settings → General, under Search) turns reranking on or off; turning it on the first time downloads the model. Results show at once in their first order, and the text ones can change places a moment later. Setup and Settings name your graphics card and say whether it's worth turning on there: a better order within 3 seconds is "Recommended", within 10 "Works, but slow", and later "Too slow to help". That starts as an estimate from the speed check, and your own searches' times replace it. They also say when the card is too small (search and the reranker need about 3 GB together) or only short of memory for now, when search keeps its first order.
 
 The ready-made builds aren't signed with a publisher certificate. Downloaded by the install script, they open as usual. Downloaded in a browser, Windows SmartScreen may warn about an unknown publisher (More info, then Run anyway), and macOS refuses to open the app until you choose Open Anyway in System Settings → Privacy & Security. The Mac build is signed only ad hoc and isn't notarized, because that needs a paid Apple Developer ID.
 

@@ -59,13 +59,21 @@ def download() -> Path:
     return gguf_path(download=True)  # type: ignore[return-value]
 
 
+def card() -> Optional[lr.Device]:
+    """The graphics card llama.cpp would run this on; None if it sees none or isn't here yet.
+
+    Asks the graphics build also when evsearch runs on the processor.
+    """
+    server = lr.find_server("vulkan")
+    return None if server is None else lr.main_card(lr.list_devices(server))
+
+
 def graphics_memory_mib() -> Optional[int]:
-    """Free memory on llama.cpp's first graphics card; None if it sees no card."""
-    server = find_server()
-    if server is None or flavor() == "cpu":
+    """Free memory on the card llama.cpp uses; None if it sees no card."""
+    if find_server() is None or flavor() == "cpu":
         return None
-    devices = lr.list_devices(server)
-    return devices[0].free_mib if devices else None
+    found = card()
+    return None if found is None else found.free_mib
 
 
 class LlamaRerankModel:

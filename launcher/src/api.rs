@@ -118,11 +118,29 @@ pub struct RerankSetup {
     pub enabled: bool,
     #[serde(default)]
     pub downloading: bool,
+    /// Just downloaded, and being timed on this computer.
+    #[serde(default)]
+    pub timing: bool,
     /// About how much turning it on downloads.
     #[serde(default)]
     pub download_gb: Option<f64>,
     #[serde(default)]
     pub error: Option<String>,
+    /// None from an older server.
+    #[serde(default)]
+    pub fit: Option<RerankFit>,
+}
+
+/// Whether the reranker is worth it on this computer, in the server's words.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct RerankFit {
+    /// "recommended", "slow", "too_slow", "short" (of memory, for now), "no", "checking" or "unknown".
+    #[serde(default)]
+    pub verdict: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub detail: String,
 }
 
 /// Which model indexes and searches your text: the built-in one, or your own server's.
@@ -546,9 +564,11 @@ impl Client {
         read_json(self.agent.put(&self.url("/v1/watch/background")).send_json(&body))
     }
 
-    pub fn rerank_setup(&self) -> Result<RerankSetup, ApiError> {
+    /// `engine` is one picked in setup that isn't in use yet; the answer is then for that one.
+    pub fn rerank_setup(&self, engine: Option<&str>) -> Result<RerankSetup, ApiError> {
+        let engine = engine.map(|e| format!("?engine={e}")).unwrap_or_default();
         // The first answer after a start can wait for PyTorch to load.
-        read_json(self.slow_agent.get(&self.url("/v1/rerank/setup")).call())
+        read_json(self.slow_agent.get(&self.url(&format!("/v1/rerank/setup{engine}"))).call())
     }
 
     pub fn set_rerank(&self, enabled: bool) -> Result<RerankSetup, ApiError> {
@@ -719,6 +739,16 @@ mod tests {
         assert_eq!(health.model.as_deref(), Some("google/embeddinggemma-2"));
         assert_eq!(health.idle_unload_seconds, Some(300.0));
         assert!(!health.loaded);
+    }
+
+    #[test]
+    fn reads_whether_the_reranker_is_worth_it() {
+        let body = r#"{"supported":true,"downloaded":false,"download_gb":0.6,"fit":{"verdict":"slow",
+            "title":"Works, but slow","detail":"About 5 seconds a search.","card":"A card","seconds":5.1,"estimated":true}}"#;
+        let fit = serde_json::from_str::<RerankSetup>(body).unwrap().fit.unwrap();
+        assert_eq!((fit.verdict.as_str(), fit.title.as_str()), ("slow", "Works, but slow"));
+        // An older server doesn't say.
+        assert_eq!(serde_json::from_str::<RerankSetup>(r#"{"supported":true}"#).unwrap().fit, None);
     }
 
     /// Runs against a real `evsearch serve` on the test index from tests/fixture.py when

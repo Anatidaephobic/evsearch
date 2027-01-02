@@ -378,10 +378,11 @@ def create_app(
                 timings["embed_ms"] = timings.get("embed_ms", 0.0) + (time.perf_counter() - started) * 1000
                 timings["loaded_model"] = timings.get("loaded_model", False) or not was_loaded
 
+    search_reranker = SearchReranker(reranker)
     app.include_router(build_library_router(
         db_path=lambda: app.state.db_path,
         embed_query=embed_query,
-        search_reranker=SearchReranker(reranker),
+        search_reranker=search_reranker,
         gate=gate,
         **({"helper_factory": helper_factory} if helper_factory is not None else {}),
     ))
@@ -401,6 +402,9 @@ def create_app(
             app.state.db_path = index_path(choice).expanduser().resolve()
         engine.unload(keep_tokenizer=True)
         return app.state.db_path
+
+    search_reranker.checking = lambda: runtime_check.running or pytorch_install.running
+    search_reranker.search_loaded = lambda: bool(getattr(engine, "is_loaded", False))
 
     app.include_router(build_model_router(
         switch_index=switch_index,
